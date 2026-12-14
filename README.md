@@ -1,0 +1,47 @@
+# Zuma for Android
+
+Two standalone ARM64 Android ports built by statically recompiling the original x86 game logic to C and compiling it with the Android NDK. The games use Vulkan for rendering and have separate icons, profiles and saves.
+
+## Install
+
+Download the APK for each game you want to play. Both can be installed on the same phone. The build archive is only needed for development.
+
+| Game | Download | Package |
+| --- | --- | --- |
+| Zuma Deluxe | [ZumaDeluxe-arm64.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumaDeluxe-arm64.apk) | `org.zuma.deluxe.recomp` |
+| Zuma’s Revenge | [ZumasRevenge-arm64.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumasRevenge-arm64.apk) | `org.zuma.revenge.recomp` |
+
+Requires an ARM64 Android device with Android 8.0 or later and Vulkan 1.0 support. Open the downloaded APK on the phone and follow Android’s installation prompts. These are debug-signed builds. Installing an update with the same signing key preserves app data. Uninstalling removes local saves.
+
+Touch to aim and release to shoot. A second finger swaps the ball. The on-screen keyboard handles player names.
+
+## Current status
+
+Both games have been tested on a Mali-G76 phone with a 60 Hz screen. Gameplay, touch controls, music and sound effects worked in testing. Deluxe ran around 58–60 FPS. Revenge reached 60 FPS in some scenes and ran slower in others. Revenge can take about a minute to load, particularly on first launch. The large Revenge APK contains PNG versions of the game’s JPEG 2000 images.
+
+Progress is stored locally. Steam features are unavailable. Deluxe uses a two-second fallback if shutdown stalls. Testing covered early gameplay and level completion, not every level or Android device.
+
+## Build on Windows
+
+Use PowerShell 7, Python 3.11 or newer, a JDK with `JAVA_HOME` set, Android SDK platform 35, build tools 35.0.0 and NDK r28c. Set `ANDROID_HOME` and `ANDROID_NDK_HOME` or pass `-Sdk` and `-Ndk` to the build script.
+
+Clone this repository, then extract [Zuma-build-inputs.zip](https://github.com/eendor/zuma-android/releases/latest/download/Zuma-build-inputs.zip) into the repository root. It supplies the two game data folders, exported images, translated C and codec inputs under `port/work`. The supplied translations allow builds without IDA.
+
+```powershell
+python -m pip install capstone==5.0.9 pefile==2024.8.26 Pillow==11.3.0
+./port/build.ps1 -Id zd
+./port/build.ps1 -Id zr
+```
+
+The scripts place both APKs in `port/` and use the local Android debug keystore. A local build signed with a different key cannot update a release installation in place.
+
+To regenerate the C from the supplied export, run `./port/lift.ps1 -Id zd` or `./port/lift.ps1 -Id zr` before building. This replaces that game’s generated source directory. Creating a new export with `port/export.ps1` requires IDA and its Python integration.
+
+## Project files
+
+- `port/android` contains the Android activity, touch and keyboard integration, and launcher icons.
+- `port/recomp` contains the translator, Win32 compatibility layer, Vulkan renderer and audio runtime.
+- `port/tools` contains the export and asset preparation tools.
+- `port/third_party` contains the audio dependencies and their license notices.
+
+The games and artwork belong to their respective owners. This is an unofficial port.

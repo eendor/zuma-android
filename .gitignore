@@ -1,0 +1,13 @@
+/Zuma Deluxe/
+/Zuma's Revenge/
+/port/work/
+/port/release/
+*.apk
+*.idsig
+*.keystore
+*.jks
+*.log
+*.sav
+__pycache__/
+/port/third_party/mpt.tar.gz
+/port/recomp/runtime/IN32_IMPORT*
