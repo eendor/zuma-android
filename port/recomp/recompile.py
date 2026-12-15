@@ -142,6 +142,11 @@ def _flag_effect(stmts: list[str] | None) -> str:
     cannot leave the run; anything else is a 'barrier'."""
     if stmts is None:
         return "barrier"
+    # Conditional flag stores are not a guaranteed overwrite. In particular,
+    # x86 shifts with a masked count of zero leave all incoming flags intact.
+    # Do not delete an earlier producer across a conditional or loop body.
+    if any(s.lstrip().startswith(("if (", "else", "for (", "while (", "do {")) for s in stmts):
+        return "barrier"
     if any(b in s for s in stmts for b in _FLAG_BARRIERS):
         return "barrier"
     if any(m.group(1) not in _FLAG_FREE_HELPERS for s in stmts for m in _CPU_CALL.finditer(s)):
@@ -438,6 +443,8 @@ class Recompiler(Emitter):
                 body.append(f"  if ({NATIVE_HOOKS[addr]}) return;")
             if self.revenge and addr == ea == 0x6DF840:
                 body.append('  if (revenge_decode_png(cpu)) return;')
+            if self.revenge and addr == ea == 0x8D6250:
+                body.append('  if (revenge_ftol(cpu)) return;')
             if self.deluxe and ea == 0x512150 and addr in ZUMA_SAVE_HOOKS:
                 body.append(f"  {ZUMA_SAVE_HOOKS[addr]};")
             if self.deluxe and (ea, addr) in ZUMA_QUIT_HOOKS:

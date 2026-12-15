@@ -44,9 +44,17 @@ def stage(source, root):
         shutil.copyfile(cached, root / name)
         return name
     jobs = {}
+    lower = {name.lower() for name in entries}
+    def unused(name):
+        # The port always runs at 800x600, so the game never draws the
+        # 1600x1200 art. Files without a 600 version (particles) are kept.
+        key = name.lower()
+        return (key.startswith(('images/1200/', 'fonts/1200/'))
+                and key.endswith(('.jp2', '.gif', '.png', '.jpg'))
+                and key.replace('/1200/', '/600/', 1) in lower)
     for name, size in entries.items():
         target = root / name
-        if not target.exists():
+        if not target.exists() and not unused(name):
             target.parent.mkdir(parents=True, exist_ok=True)
             blob = memoryview(data)[cursor:cursor+size]
             if name.lower().endswith('.jp2'):

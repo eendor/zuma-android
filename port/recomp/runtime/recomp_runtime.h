@@ -120,6 +120,17 @@ void recomp_trace(uint32_t guest_addr);
 // Set while the game is asked to save without leaving the level.
 extern int zuma_save_only;
 int revenge_decode_png(Cpu *cpu);
+// The C runtime's float-to-int (__ftol2_sse), which translated code is slow at:
+// truncate and pop st(0), with x86's result for NaN and out of range.
+static inline int revenge_ftol(Cpu *cpu) {
+    if (!recomp_read32(0xE64AD8u)) return 0;    // no SSE2: the x87 path
+    double value = cpu->st[cpu->st_top];
+    cpu->st_top = (cpu->st_top + 1) & 7;
+    cpu->eax = value > -2147483649.0 && value < 2147483648.0
+        ? (uint32_t)(int32_t)value : 0x80000000u;
+    cpu->esp += 4u;
+    return 1;
+}
 void zuma_quit_started(void);
 void zuma_quit_finished(Cpu *cpu);
 

@@ -4,11 +4,13 @@
 #include <android/log.h>
 #include <android/window.h>
 #include <android_native_app_glue.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -71,7 +73,7 @@ static bool copy_asset(const char *asset, const char *target) {
     AAsset *in = AAssetManager_open(g_assets, asset, AASSET_MODE_STREAMING);
     if (!in) return false;
     FILE *out = fopen(target, "wb");
-    static char buffer[1 << 16];
+    char buffer[1 << 16];
     int count;
     bool ok = out != NULL;
     while (ok && (count = AAsset_read(in, buffer, sizeof(buffer))) > 0)
@@ -80,6 +82,70 @@ static bool copy_asset(const char *asset, const char *target) {
     AAsset_close(in);
     return ok;
 }
+
+#define MAX_FILES 8192
+
+struct Unpack {
+    char *lines[MAX_FILES];
+    int count;
+    atomic_int next;
+    atomic_bool failed;
+};
+
+static bool unpack_file(const char *line) {
+    char asset[600], target[1100], partial[1120];
+    snprintf(asset, sizeof(asset), "game/%s", line);
+    snprintf(target, sizeof(target), "%s/%s", g_data, line);
+    // A partial restore can leave an empty file, or an old executable
+    // incompatible with the translated code. Only replace packaged files.
+    struct stat st;
+    if (stat(target, &st) == 0 && st.st_size > 0 && strcmp(line, "Zuma.exe") &&
+        strcmp(line, "j2k-codec.dll")) return true;
+    make_parents(target);
+    snprintf(partial, sizeof(partial), "%s.partial", target);
+    bool ok = copy_asset(asset, partial) && rename(partial, target) == 0;
+    if (!ok) { LOG("could not unpack %s", line); unlink(partial); }
+    return ok;
+}
+
+static void *unpack_worker(void *arg) {
+    struct Unpack *job = arg;
+    int i;
+    while (!atomic_load(&job->failed) &&
+           (i = atomic_fetch_add(&job->next, 1)) < job->count)
+        if (!unpack_file(job->lines[i])) atomic_store(&job->failed, true);
+    return NULL;
+}
+
+#ifdef ZUMA_REVENGE
+// Earlier versions unpacked 1600x1200 art that is never drawn (about 600 MB).
+// Delete each such image that has an 800x600 version; saves are elsewhere.
+static void remove_hires_in(const char *hi, const char *lo) {
+    DIR *dir = opendir(hi);
+    if (!dir) return;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (entry->d_name[0] == '.') continue;
+        char from[1100], twin[1100];
+        snprintf(from, sizeof(from), "%s/%s", hi, entry->d_name);
+        snprintf(twin, sizeof(twin), "%s/%s", lo, entry->d_name);
+        const char *dot = strrchr(entry->d_name, '.');
+        if (entry->d_type == DT_DIR) remove_hires_in(from, twin);
+        else if (dot && (!strcasecmp(dot, ".png") || !strcasecmp(dot, ".gif") ||
+                         !strcasecmp(dot, ".jpg") || !strcasecmp(dot, ".jp2")) &&
+                 access(twin, F_OK) == 0)
+            unlink(from);
+    }
+    closedir(dir);
+}
+
+static void remove_hires(const char *kind) {
+    char hi[600], lo[600];
+    snprintf(hi, sizeof(hi), "%s/%s/1200", g_data, kind);
+    snprintf(lo, sizeof(lo), "%s/%s/600", g_data, kind);
+    remove_hires_in(hi, lo);
+}
+#endif
 
 // Cache completion for this asset list, independently of the user's saves.
 // Existing files are kept across updates so saves survive.
@@ -106,23 +172,27 @@ static bool unpack(void) {
     char marker[600];
     snprintf(marker, sizeof(marker), "%s/.unpacked-v2-%08x", g_data, hash);
     if (access(marker, F_OK) == 0) { free(text); return true; }
-    bool ok = true;
+    // Most first-launch time is spent here, so unpack on several cores.
+    static struct Unpack job;
     char *save = NULL;
-    for (char *line = strtok_r(text, "\r\n", &save); ok && line;
-         line = strtok_r(NULL, "\r\n", &save)) {
-        char asset[600], target[1100], partial[1120];
-        snprintf(asset, sizeof(asset), "game/%s", line);
-        snprintf(target, sizeof(target), "%s/%s", g_data, line);
-        // A partial restore can leave an empty file, or an old executable
-        // incompatible with the translated code. Only replace packaged files.
-        struct stat st;
-        if (stat(target, &st) == 0 && st.st_size > 0 && strcmp(line, "Zuma.exe") &&
-            strcmp(line, "j2k-codec.dll")) continue;
-        make_parents(target);
-        snprintf(partial, sizeof(partial), "%s.partial", target);
-        ok = copy_asset(asset, partial) && rename(partial, target) == 0;
-        if (!ok) { LOG("could not unpack %s", line); unlink(partial); }
+    for (char *line = strtok_r(text, "\r\n", &save); line && job.count < MAX_FILES;
+         line = strtok_r(NULL, "\r\n", &save))
+        job.lines[job.count++] = line;
+    pthread_t workers[6];
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    int started = 0;
+    while (started < 6 && started < cores - 1 &&
+           !pthread_create(&workers[started], NULL, unpack_worker, &job))
+        ++started;
+    unpack_worker(&job);
+    while (started) pthread_join(workers[--started], NULL);
+    bool ok = !atomic_load(&job.failed);
+#ifdef ZUMA_REVENGE
+    if (ok) {
+        remove_hires("images");
+        remove_hires("fonts");
     }
+#endif
     free(text);
     if (ok) {
         FILE *f = fopen(marker, "w");

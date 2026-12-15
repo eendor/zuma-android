@@ -21,6 +21,8 @@ Touch to aim and release to shoot. A second finger swaps the ball. The on-screen
 
 ## Current status
 
+The December 15, 2026 refresh of v1.0.0 (APK version 0.1.2) rebuilds both games with shared CPU-flag optimizer and thread-lifetime fixes. The optimizer regression tests pass, including execution of the translated instructions. Long-session gameplay stability still needs confirmation. Install over the existing version to retain saves.
+
 Both games have been tested on a Mali-G76 phone with a 60 Hz screen and on an itel P70 (PowerVR GE8320). Gameplay, touch controls, music and sound effects worked in testing. Deluxe ran around 58–60 FPS. Revenge reached 60 FPS in some scenes and ran slower in others. Revenge can take about a minute to load, particularly on first launch. The large Revenge APK contains PNG versions of the game’s JPEG 2000 images.
 
 Progress is stored locally. Steam features are unavailable. Deluxe uses a two-second fallback if shutdown stalls. Testing covered early gameplay and level completion.

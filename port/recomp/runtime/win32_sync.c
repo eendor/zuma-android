@@ -436,6 +436,8 @@ WIN32_IMPORT(kernel32, CreateThread) {
     pthread_attr_t attr;
     pthread_t worker;
     int status = pthread_attr_init(&attr);
+    // Keep the creator alive even if the worker closes its own handle and exits.
+    win32_waitable_retain(w); // creator's reference
     win32_waitable_retain(w); // worker's reference
     if (!status) {
         status = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -452,6 +454,7 @@ WIN32_IMPORT(kernel32, CreateThread) {
         pthread_mutex_unlock(&w->lock);
         if (!status && ARG32(5)) recomp_write32(ARG32(5), tid);
     }
+    win32_waitable_release(w); // creator is done accessing the object
     if (status) {
         win32_close_handle(handle);
         handle = 0;

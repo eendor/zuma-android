@@ -3,33 +3,6 @@
 
 uint8_t *recomp_mem_base = NULL;
 
-bool recomp_flag_of(const Cpu *cpu) {
-    const uint32_t sign = recomp_sign_bit(cpu->flags_size);
-    const uint32_t mask = recomp_mask(cpu->flags_size);
-    const uint32_t a = cpu->flags_a & mask;
-    const uint32_t b = cpu->flags_b & mask;
-    const uint32_t res = cpu->flags_res & mask;
-    switch (cpu->flags_op) {
-        case FLAGS_NONE: return (cpu->flags_eager & FLAG_OF) != 0;
-        case FLAGS_ADD:
-        case FLAGS_ADC:
-        case FLAGS_INC:
-            // Overflow when both inputs share a sign that the result does not.
-            return (~(a ^ b) & (a ^ res) & sign) != 0;
-        case FLAGS_SUB:
-        case FLAGS_SBB:
-        case FLAGS_DEC:
-            return ((a ^ b) & (a ^ res) & sign) != 0;
-        case FLAGS_LOGIC: return false;
-        case FLAGS_NEG:   return a == sign;
-        case FLAGS_MUL:   return cpu->flags_aux != 0;
-        case FLAGS_SHL:   return ((res ^ a) & sign) != 0;
-        case FLAGS_SHR:   return (a & sign) != 0;
-        case FLAGS_SAR:   return false;
-        default:          return false;
-    }
-}
-
 bool recomp_flag_af(const Cpu *cpu) {
     switch (cpu->flags_op) {
         case FLAGS_NONE: return (cpu->flags_eager & FLAG_AF) != 0;

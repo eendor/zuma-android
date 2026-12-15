@@ -99,7 +99,7 @@ $pending = $units | Where-Object {
     if (-not (Test-Path $o)) { return $true }
     $built = (Get-Item $o).LastWriteTimeUtc
     (Get-Item $_.src).LastWriteTimeUtc -gt $built -or
-        ($_.src -like "$root\recomp\runtime\*" -and $newestHeader -gt $built)
+        (!$_.cxx -and $newestHeader -gt $built)
 }
 Write-Host "compiling $(@($pending).Count) of $($units.Count) units"
 $failed = $pending | ForEach-Object -ThrottleLimit $Jobs -Parallel {
@@ -166,7 +166,10 @@ Check 'aapt2 compile'
     -I "$Sdk\platforms\android-35\android.jar"
 Check 'aapt2'
 Push-Location $out
-& "$env:JAVA_HOME\bin\jar.exe" uf unaligned.apk lib assets
+& "$env:JAVA_HOME\bin\jar.exe" uf unaligned.apk lib
+Check 'jar'
+# Stored, not deflated: the art is already compressed and unpacks faster.
+& "$env:JAVA_HOME\bin\jar.exe" --update --no-compress --file unaligned.apk assets
 Pop-Location
 Check 'jar'
 & "$tools\zipalign.exe" -f -P 16 4 $unaligned "$out\aligned.apk"; Check 'zipalign'

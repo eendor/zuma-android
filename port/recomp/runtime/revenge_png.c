@@ -1,8 +1,4 @@
-#if defined(ZUMA_REVENGE) && !defined(REVENGE_NATIVE_PNG)
-// Use the game's tested decoder unless native decoding is explicitly enabled.
-#include "recomp_runtime.h"
-int revenge_decode_png(Cpu *cpu) { (void)cpu; return 0; }
-#elif defined(ZUMA_REVENGE)
+#ifdef ZUMA_REVENGE
 #include "recomp_runtime.h"
 #include "win32_abi.h"
 #include <android/log.h>
