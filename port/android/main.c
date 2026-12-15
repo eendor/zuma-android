@@ -32,7 +32,7 @@ void        win32_set_sound_paused(bool paused);
 
 static char g_data[512];
 static ANativeActivity *g_activity;
-static int g_keyboard_pipe[2];
+static int g_keyboard_pipe[2] = {-1, -1};
 static _Atomic bool g_text_focus;
 static _Atomic int32_t g_caret_y;
 static AAssetManager *g_assets;
@@ -88,7 +88,13 @@ static bool unpack(void) {
     if (!list) return false;
     size_t size = (size_t)AAsset_getLength(list);
     char *text = malloc(size + 1);
-    if (!text || AAsset_read(list, text, size) != (int)size) {
+    size_t used = 0;
+    while (text && used < size) {
+        int got = AAsset_read(list, text + used, size - used);
+        if (got <= 0) break;
+        used += (size_t)got;
+    }
+    if (!text || !size || used != size) {
         free(text);
         AAsset_close(list);
         return false;
@@ -98,7 +104,7 @@ static bool unpack(void) {
     uint32_t hash = 2166136261u;
     for (size_t i = 0; i < size; ++i) hash = (hash ^ (unsigned char)text[i]) * 16777619u;
     char marker[600];
-    snprintf(marker, sizeof(marker), "%s/.unpacked-%08x", g_data, hash);
+    snprintf(marker, sizeof(marker), "%s/.unpacked-v2-%08x", g_data, hash);
     if (access(marker, F_OK) == 0) { free(text); return true; }
     bool ok = true;
     char *save = NULL;
@@ -107,11 +113,15 @@ static bool unpack(void) {
         char asset[600], target[1100], partial[1120];
         snprintf(asset, sizeof(asset), "game/%s", line);
         snprintf(target, sizeof(target), "%s/%s", g_data, line);
-        if (access(target, F_OK) == 0) continue;
+        // A partial restore can leave an empty file, or an old executable
+        // incompatible with the translated code. Only replace packaged files.
+        struct stat st;
+        if (stat(target, &st) == 0 && st.st_size > 0 && strcmp(line, "Zuma.exe") &&
+            strcmp(line, "j2k-codec.dll")) continue;
         make_parents(target);
         snprintf(partial, sizeof(partial), "%s.partial", target);
         ok = copy_asset(asset, partial) && rename(partial, target) == 0;
-        if (!ok) LOG("could not unpack %s", line);
+        if (!ok) { LOG("could not unpack %s", line); unlink(partial); }
     }
     free(text);
     if (ok) {
@@ -406,6 +416,11 @@ static void on_command(struct android_app *app, int32_t command) {
 
 // Runs on the UI thread, the only place the system bars can be hidden from.
 void zuma_create(ANativeActivity *activity, void *saved, size_t saved_size) {
+    // The glue starts android_main on another thread before returning.
+    g_activity = activity;
+    if (pipe(g_keyboard_pipe) == 0)
+        ALooper_addFd(ALooper_forThread(), g_keyboard_pipe[0], ALOOPER_POLL_CALLBACK,
+                      ALOOPER_EVENT_INPUT, on_keyboard, NULL);
     ANativeActivity_onCreate(activity, saved, saved_size);
     JNIEnv *env = activity->env;
     jclass activity_class = (*env)->GetObjectClass(env, activity->clazz);
@@ -419,10 +434,6 @@ void zuma_create(ANativeActivity *activity, void *saved, size_t saved_size) {
     (*env)->CallVoidMethod(env, view,
         (*env)->GetMethodID(env, view_class, "setSystemUiVisibility", "(I)V"), 0x1706);
     ANativeActivity_setWindowFlags(activity, AWINDOW_FLAG_KEEP_SCREEN_ON, 0);
-    g_activity = activity;
-    if (pipe(g_keyboard_pipe) == 0)
-        ALooper_addFd(ALooper_forThread(), g_keyboard_pipe[0], ALOOPER_POLL_CALLBACK,
-                      ALOOPER_EVENT_INPUT, on_keyboard, NULL);
 }
 
 void android_main(struct android_app *app) {

@@ -18,7 +18,7 @@
     LOG("%s failed: %d (line %d)", #x, r_, __LINE__); abort(); } } while (0)
 
 #define VERTEX_BYTES  (4u * 1024u * 1024u)
-#define STAGING_BYTES (48u * 1024u * 1024u)
+#define STAGING_BYTES (4u * 1024u * 1024u)
 #define MAX_PIPELINES 64
 #define MAX_TEXTURES  8192
 
@@ -72,7 +72,9 @@ static ANativeWindow *g_window;
 static bool g_window_changed;
 static VkSurfaceKHR g_surface;
 static VkSwapchainKHR g_swapchain;
-static VkImage g_swap_images[8];
+static VkImage *g_swap_images;
+static uint32_t g_family;
+static VkFormat g_format = VK_FORMAT_B8G8R8A8_UNORM;
 static uint32_t g_swap_count;
 static VkExtent2D g_extent;
 static struct { int32_t x, y, w, h; } g_view = { 0, 0, 640, 480 };
@@ -90,7 +92,7 @@ static Image image_create(uint32_t w, uint32_t h, VkImageUsageFlags usage) {
     Image out = { .width = w, .height = h };
     VkImageCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
-        .format = VK_FORMAT_B8G8R8A8_UNORM, .extent = { w, h, 1 }, .mipLevels = 1,
+        .format = g_format, .extent = { w, h, 1 }, .mipLevels = 1,
         .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .usage = usage };
     CHECK(vkCreateImage(g_device, &info, NULL, &out.image));
     VkMemoryRequirements need;
@@ -100,9 +102,11 @@ static Image image_create(uint32_t w, uint32_t h, VkImageUsageFlags usage) {
         .memoryTypeIndex = memory_type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
     CHECK(vkAllocateMemory(g_device, &alloc, NULL, &out.memory));
     CHECK(vkBindImageMemory(g_device, out.image, out.memory, 0));
+    // Transfer-only images cannot have a VkImageView (VUID-04441).
+    if (!(usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT))) return out;
     VkImageViewCreateInfo view = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = out.image,
-        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_B8G8R8A8_UNORM,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = g_format,
         .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
     CHECK(vkCreateImageView(g_device, &view, NULL, &out.view));
     return out;
@@ -132,6 +136,8 @@ static Buffer buffer_create(VkDeviceSize size, VkBufferUsageFlags usage) {
     CHECK(vkMapMemory(g_device, out.memory, 0, size, 0, (void **)&out.map));
     return out;
 }
+
+static void ensure_buffer(Buffer *buffer, VkDeviceSize size, VkBufferUsageFlags usage);
 
 static void barrier(VkImage image, VkImageLayout from, VkImageLayout to) {
     VkImageMemoryBarrier b = {
@@ -200,6 +206,17 @@ static void finish_frame(void) {
     }
 }
 
+static void ensure_buffer(Buffer *buffer, VkDeviceSize size, VkBufferUsageFlags usage) {
+    if (buffer->size >= size) return;
+    if (buffer->buffer) {
+        flush(VK_NULL_HANDLE, VK_NULL_HANDLE);
+        vkUnmapMemory(g_device, buffer->memory);
+        vkDestroyBuffer(g_device, buffer->buffer, NULL);
+        vkFreeMemory(g_device, buffer->memory, NULL);
+    }
+    *buffer = buffer_create((size + 15u) & ~(VkDeviceSize)15u, usage);
+}
+
 static void begin_pass(void) {
     begin();
     if (g_in_pass) return;
@@ -231,13 +248,24 @@ static ZvkTexture *texture_new(uint32_t w, uint32_t h) {
     return t;
 }
 
+static void copy_pixels(uint32_t *dst, const uint32_t *src, size_t bytes) {
+    if (g_format == VK_FORMAT_B8G8R8A8_UNORM) {
+        memcpy(dst, src, bytes);
+        return;
+    }
+    for (size_t i = 0; i < bytes / 4; ++i) {
+        uint32_t c = src[i];
+        dst[i] = (c & 0xff00ff00u) | ((c & 255u) << 16) | ((c >> 16) & 255u);
+    }
+}
+
 static void upload_locked(ZvkTexture *t, const uint32_t *argb) {
     VkDeviceSize size = (VkDeviceSize)t->image.width * t->image.height * 4u;
-    if (size > g_staging.size) return;
+    ensure_buffer(&g_staging, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     if (g_staging.used + size > g_staging.size) flush(VK_NULL_HANDLE, VK_NULL_HANDLE);
     begin();
     end_pass();
-    memcpy(g_staging.map + g_staging.used, argb, size);
+    copy_pixels((uint32_t *)(g_staging.map + g_staging.used), argb, size);
     barrier(t->image.image,
             t->initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -300,25 +328,42 @@ static void initialize(void) {
     uint32_t count = 1;
     vkEnumeratePhysicalDevices(g_instance, &count, &g_gpu);
     if (!count) abort();
+    uint32_t families = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(g_gpu, &families, NULL);
+    VkQueueFamilyProperties *props = calloc(families, sizeof(*props));
+    if (!props) { LOG("No memory for Vulkan queue properties"); abort(); }
+    vkGetPhysicalDeviceQueueFamilyProperties(g_gpu, &families, props);
+    for (g_family = 0; g_family < families; ++g_family)
+        if (props[g_family].queueCount && (props[g_family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) break;
+    free(props);
+    if (g_family == families) { LOG("No Vulkan graphics queue"); abort(); }
     float priority = 1.0f;
     VkDeviceQueueCreateInfo queue = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueCount = 1, .pQueuePriorities = &priority };
+        .queueFamilyIndex = g_family, .queueCount = 1, .pQueuePriorities = &priority };
     const char *device_ext[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     VkDeviceCreateInfo device = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queue, .enabledExtensionCount = 1,
         .ppEnabledExtensionNames = device_ext };
     CHECK(vkCreateDevice(g_gpu, &device, NULL, &g_device));
-    vkGetDeviceQueue(g_device, 0, 0, &g_queue);
+    vkGetDeviceQueue(g_device, g_family, 0, &g_queue);
 
     VkPhysicalDeviceProperties properties;
     vkGetPhysicalDeviceProperties(g_gpu, &properties);
-    LOG("Vulkan device: %s (type %d)", properties.deviceName, properties.deviceType);
+    VkFormatProperties bgra;
+    vkGetPhysicalDeviceFormatProperties(g_gpu, VK_FORMAT_B8G8R8A8_UNORM, &bgra);
+    const VkFormatFeatureFlags required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+        VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    if ((bgra.optimalTilingFeatures & required) != required) g_format = VK_FORMAT_R8G8B8A8_UNORM;
+    LOG("Vulkan device: %s driver %#x queue %u format %d", properties.deviceName,
+        properties.driverVersion, g_family, g_format);
 
     VkCommandPoolCreateInfo pool = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT };
+        .queueFamilyIndex = g_family, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT };
     CHECK(vkCreateCommandPool(g_device, &pool, NULL, &g_pool));
     VkCommandBufferAllocateInfo cmd = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g_pool,
@@ -331,7 +376,7 @@ static void initialize(void) {
     CHECK(vkCreateSemaphore(g_device, &semaphore, NULL, &g_rendered));
 
     VkAttachmentDescription attachment = {
-        .format = VK_FORMAT_B8G8R8A8_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .format = g_format, .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
@@ -383,7 +428,6 @@ static void initialize(void) {
 
     g_vertices = buffer_create(VERTEX_BYTES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
     g_staging = buffer_create(STAGING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-    g_readback = buffer_create(2048u * 2048u * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     g_ready = true;
     g_white = texture_new(1, 1);
     uint32_t white = 0xFFFFFFFFu;
@@ -417,7 +461,7 @@ static VkPipeline pipeline_for(const ZvkState *s) {
     VkVertexInputAttributeDescription attributes[3] = {
         { 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 },
         { 1, 0, VK_FORMAT_R32G32_SFLOAT, 8 },
-        { 2, 0, VK_FORMAT_B8G8R8A8_UNORM, 16 } };
+        { 2, 0, VK_FORMAT_R8G8B8A8_UNORM, 16 } };
     VkPipelineVertexInputStateCreateInfo input = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
@@ -573,6 +617,7 @@ void zvk_readback(uint32_t *argb) {
     pthread_mutex_lock(&g_lock);
     ++g_readbacks;
     initialize();
+    ensure_buffer(&g_readback, (VkDeviceSize)g_width * g_height * 4u, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     begin();
     end_pass();
     barrier(g_target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -588,11 +633,14 @@ void zvk_readback(uint32_t *argb) {
     barrier(g_target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     flush(VK_NULL_HANDLE, VK_NULL_HANDLE);
-    memcpy(argb, g_readback.map, (size_t)g_width * g_height * 4u);
+    copy_pixels(argb, (const uint32_t *)g_readback.map, (size_t)g_width * g_height * 4u);
     pthread_mutex_unlock(&g_lock);
 }
 
 static void swapchain_destroy(void) {
+    free(g_swap_images);
+    g_swap_images = NULL;
+    g_swap_count = 0;
     if (g_swapchain) vkDestroySwapchainKHR(g_device, g_swapchain, NULL);
     g_swapchain = VK_NULL_HANDLE;
 }
@@ -610,35 +658,60 @@ static bool swapchain_create(void) {
             .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, .window = g_window };
         if (vkCreateAndroidSurfaceKHR(g_instance, &info, NULL, &g_surface) != VK_SUCCESS)
             return false;
-        VkBool32 supported = 0;
-        vkGetPhysicalDeviceSurfaceSupportKHR(g_gpu, 0, g_surface, &supported);
     }
+    VkBool32 supported = 0;
+    if (vkGetPhysicalDeviceSurfaceSupportKHR(g_gpu, g_family, g_surface, &supported) != VK_SUCCESS || !supported)
+        return false;
     VkSurfaceCapabilitiesKHR caps;
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_gpu, g_surface, &caps) != VK_SUCCESS)
         return false;
-    VkSurfaceFormatKHR formats[16];
-    uint32_t count = 16;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g_gpu, g_surface, &count, formats);
+    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
+    uint32_t count = 0;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(g_gpu, g_surface, &count, NULL) != VK_SUCCESS || !count) return false;
+    VkSurfaceFormatKHR *formats = calloc(count, sizeof(*formats));
+    if (!formats) return false;
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(g_gpu, g_surface, &count, formats) != VK_SUCCESS || !count) {
+        free(formats);
+        return false;
+    }
     VkSurfaceFormatKHR format = formats[0];
     for (uint32_t i = 0; i < count; ++i)
         if (formats[i].format == VK_FORMAT_R8G8B8A8_UNORM ||
             formats[i].format == VK_FORMAT_B8G8R8A8_UNORM) { format = formats[i]; break; }
-    VkExtent2D extent = { (uint32_t)ANativeWindow_getWidth(g_window),
-                          (uint32_t)ANativeWindow_getHeight(g_window) };
+    free(formats);
+    if (format.format == VK_FORMAT_UNDEFINED) format.format = VK_FORMAT_R8G8B8A8_UNORM;
+    int32_t width = ANativeWindow_getWidth(g_window), height = ANativeWindow_getHeight(g_window);
+    if (width <= 0 || height <= 0) return false;
+    VkExtent2D extent = { (uint32_t)width, (uint32_t)height };
+    if (extent.width < caps.minImageExtent.width) extent.width = caps.minImageExtent.width;
+    if (extent.height < caps.minImageExtent.height) extent.height = caps.minImageExtent.height;
+    if (extent.width > caps.maxImageExtent.width) extent.width = caps.maxImageExtent.width;
+    if (extent.height > caps.maxImageExtent.height) extent.height = caps.maxImageExtent.height;
     if (!extent.width || !extent.height) return false;
+    uint32_t requested = caps.minImageCount + 1;
+    if (caps.maxImageCount && requested > caps.maxImageCount) requested = caps.maxImageCount;
+    VkCompositeAlphaFlagsKHR alpha = caps.supportedCompositeAlpha;
+    if (!alpha) return false;
     VkSwapchainCreateInfoKHR info = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_surface,
-        .minImageCount = caps.minImageCount + 1 > 8 ? caps.minImageCount : caps.minImageCount + 1,
+        .minImageCount = requested,
         .imageFormat = format.format, .imageColorSpace = format.colorSpace,
         .imageExtent = extent, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        .preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-        .compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
-            ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        .preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform,
+        .compositeAlpha = alpha & (0u - alpha),
         .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE };
     if (vkCreateSwapchainKHR(g_device, &info, NULL, &g_swapchain) != VK_SUCCESS) return false;
-    g_swap_count = 8;
-    vkGetSwapchainImagesKHR(g_device, g_swapchain, &g_swap_count, g_swap_images);
+    if (vkGetSwapchainImagesKHR(g_device, g_swapchain, &g_swap_count, NULL) != VK_SUCCESS || !g_swap_count) {
+        swapchain_destroy();
+        return false;
+    }
+    g_swap_images = calloc(g_swap_count, sizeof(*g_swap_images));
+    if (!g_swap_images || vkGetSwapchainImagesKHR(g_device, g_swapchain, &g_swap_count, g_swap_images) != VK_SUCCESS || !g_swap_count) {
+        swapchain_destroy();
+        return false;
+    }
     g_extent = extent;
     LOG("swapchain %ux%u, game %ux%u", extent.width, extent.height, g_width, g_height);
     return true;
@@ -700,7 +773,8 @@ void zvk_present(void) {
     uint32_t index = 0;
     VkResult result = vkAcquireNextImageKHR(g_device, g_swapchain, UINT64_MAX, g_acquired,
                                             VK_NULL_HANDLE, &index);
-    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+    if ((result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) || index >= g_swap_count) {
+        vkDeviceWaitIdle(g_device);
         swapchain_destroy();
         if (result == VK_ERROR_SURFACE_LOST_KHR) surface_destroy();
         pthread_mutex_unlock(&g_lock);
