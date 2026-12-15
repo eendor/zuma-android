@@ -2,6 +2,12 @@
 
 Two standalone ARM64 Android ports built by statically recompiling the original x86 game logic to C and compiling it with the Android NDK. The games use Vulkan for rendering and have separate icons, profiles and saves.
 
+## What changed in v0.1.1
+
+Both games now allocate less graphics memory at startup, choose a compatible Vulkan texture format and use the display buffer count reported by the driver. The installer also handles partial asset reads and refreshes the game executable on the first launch after updating.
+
+Both renderers passed offscreen tests on a Mali-G76 using BGRA and RGBA textures. **Dimensity 6080 compatibility is still unconfirmed.** The previous release was reported to close on that chipset.
+
 ## Install
 
 Download the APK for each game you want to play. Both can be installed on the same phone. The build archive is only needed for development.
@@ -11,7 +17,11 @@ Download the APK for each game you want to play. Both can be installed on the sa
 | Zuma Deluxe | [ZumaDeluxe-arm64.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumaDeluxe-arm64.apk) | `org.zuma.deluxe.recomp` |
 | Zuma’s Revenge | [ZumasRevenge-arm64.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumasRevenge-arm64.apk) | `org.zuma.revenge.recomp` |
 
-Requires an ARM64 Android device with Android 8.0 or later and Vulkan 1.0 support. Open the downloaded APK on the phone and follow Android’s installation prompts. These are debug-signed builds. Installing an update with the same signing key preserves app data. Uninstalling removes local saves.
+Requires an ARM64 Android device with Android 8.0 or later and Vulkan 1.0 support. Open the downloaded APK on the phone and follow Android’s installation prompts. These are debug-signed builds.
+
+**Updating from v0.1.0?** Install the APK over the existing app and choose **Update**. Uninstalling removes local saves. Saves stay on the original phone when you install the game on another device.
+
+[Release notes](https://github.com/eendor/zuma-android/releases/latest) · [SHA-256 checksums](https://github.com/eendor/zuma-android/releases/latest/download/SHA256SUMS.txt)
 
 Touch to aim and release to shoot. A second finger swaps the ball. The on-screen keyboard handles player names.
 
@@ -19,7 +29,9 @@ Touch to aim and release to shoot. A second finger swaps the ball. The on-screen
 
 Both games have been tested on a Mali-G76 phone with a 60 Hz screen. Gameplay, touch controls, music and sound effects worked in testing. Deluxe ran around 58–60 FPS. Revenge reached 60 FPS in some scenes and ran slower in others. Revenge can take about a minute to load, particularly on first launch. The large Revenge APK contains PNG versions of the game’s JPEG 2000 images.
 
-Progress is stored locally. Steam features are unavailable. Deluxe uses a two-second fallback if shutdown stalls. Testing covered early gameplay and level completion, not every level or Android device.
+Progress is stored locally. Steam features are unavailable. Deluxe uses a two-second fallback if shutdown stalls. Testing covered early gameplay and level completion.
+
+If a game closes unexpectedly, [report the issue](https://github.com/eendor/zuma-android/issues/new) with the game name, app version, phone model, Android version and the last screen you saw. Mention whether it was a fresh installation or an update.
 
 ## Build on Windows
 
@@ -36,6 +48,8 @@ python -m pip install capstone==5.0.9 pefile==2024.8.26 Pillow==11.3.0
 The scripts place both APKs in `port/` and use the local Android debug keystore. A local build signed with a different key cannot update a release installation in place.
 
 To regenerate the C from the supplied export, run `./port/lift.ps1 -Id zd` or `./port/lift.ps1 -Id zr` before building. This replaces that game’s generated source directory. Creating a new export with `port/export.ps1` requires IDA and its Python integration.
+
+After building both games, connect a phone with USB debugging enabled and run `./port/tools/test-vulkan.ps1` to check rendering offscreen. The test checks texture uploads, vertex colors, frame presentation and display recreation without launching the games. Use `-Device` to choose a specific ADB serial.
 
 ## Project files
 
