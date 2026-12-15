@@ -30,11 +30,21 @@
 //   0x28000000 .. 0x3C000000 (320 MiB): snapshot arena 0 (fn_00606bb3 workbook)
 //   0x3C000000 .. 0x50000000 (320 MiB): snapshot arena 1 (fn_005bf055 script commands)
 #define HEAP_BASE       0x10000000u
+// Zuma does not use Battle Realms' snapshot arenas. Give Revenge the
+// full non-overlapping heap reservation; pages remain committed on demand.
+#ifdef ZUMA_REVENGE
+#define HEAP_LIMIT      0x50000000u
+#define SNAP0_BASE      0x50000000u
+#define SNAP0_LIMIT     0x50000000u
+#define SNAP1_BASE      0x50000000u
+#define SNAP1_LIMIT     0x50000000u
+#else
 #define HEAP_LIMIT      0x28000000u
 #define SNAP0_BASE      0x28000000u
 #define SNAP0_LIMIT     0x3C000000u
 #define SNAP1_BASE      0x3C000000u
 #define SNAP1_LIMIT     0x50000000u
+#endif
 #define SNAP_ARENA_COUNT 2u
 
 #define ALIGNMENT       16u

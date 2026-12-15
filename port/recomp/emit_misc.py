@@ -77,16 +77,19 @@ class MiscMixin:
                  f"    {cf} = {out};"])
         lines = [
             f"uint32_t {a} = {dst.read} & {MASK[size]};",
-            f"uint32_t {c} = ({amount.read}) & 31u;",
+            f"uint32_t {c} = (({amount.read}) & 31u) % {bits + 1}u;",
             f"uint32_t {cf} = recomp_flag_cf(cpu) ? 1u : 0u;",
             f"for (uint32_t {i} = 0; {i} < {c}; ++{i}) {{",
         ] + step + ["}"]
         lines += self.assign(dst, a)
+        f = self.tmp()
+        of = (f"(({a} >> {bits - 1}) ^ {cf}) & 1u" if left else
+              f"(({a} >> {bits - 1}) ^ ({a} >> {bits - 2})) & 1u")
         lines += [f"if ({c} != 0) {{",
-                  "  cpu->flags_op = FLAGS_NONE;",
-                  f"  cpu->flags_eager = (cpu->flags_eager & ~FLAG_CF) | "
-                  f"({cf} ? FLAG_CF : 0u);",
-                  "}"]
+                  f"  uint32_t {f} = recomp_flags_read(cpu);",
+                  f"  {f} = ({f} & ~FLAG_CF) | ({cf} ? FLAG_CF : 0u);",
+                  f"  if ({c} == 1u) {f} = ({f} & ~FLAG_OF) | (({of}) ? FLAG_OF : 0u);",
+                  f"  recomp_flags_write(cpu, {f});", "}"]
         return lines
 
     def _op_rcl(self, insn, ops):
@@ -122,10 +125,10 @@ class MiscMixin:
             i, byte, bit, value = (self.tmp(), self.tmp(), self.tmp(), self.tmp())
             lines = [
                 f"uint32_t {i} = {index.read};",
-                f"uint32_t {byte} = {dst.addr} + ({i} >> 3);",
+                f"uint32_t {byte} = {dst.addr} + (uint32_t)((int{size * 8}_t){i} >> 3);",
                 f"uint32_t {bit} = {i} & 7u;",
                 f"uint32_t {value} = recomp_read8({byte});",
-                "cpu->flags_op = FLAGS_NONE;",
+                "recomp_flags_write(cpu, recomp_flags_read(cpu));",
                 f"cpu->flags_eager = (cpu->flags_eager & ~FLAG_CF) | "
                 f"((({value} >> {bit}) & 1u) ? FLAG_CF : 0u);",
             ]
@@ -138,7 +141,7 @@ class MiscMixin:
         lines = [
             f"uint32_t {a} = {dst.read} & {MASK[size]};",
             f"uint32_t {i} = ({index.read}) & {bits - 1}u;",
-            "cpu->flags_op = FLAGS_NONE;",
+            "recomp_flags_write(cpu, recomp_flags_read(cpu));",
             f"cpu->flags_eager = (cpu->flags_eager & ~FLAG_CF) | "
             f"((({a} >> {i}) & 1u) ? FLAG_CF : 0u);",
         ]

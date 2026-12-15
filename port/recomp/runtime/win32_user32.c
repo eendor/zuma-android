@@ -48,7 +48,11 @@ void win32_set_cursor_pos(int32_t x, int32_t y) {
     atomic_store(&g_cursor_y, y);
 }
 
-static void post_message(uint32_t hwnd, uint32_t message, uint32_t wparam, uint32_t lparam);
+static pthread_mutex_t g_queue_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_queue_ready = PTHREAD_COND_INITIALIZER;
+static bool post_message(uint32_t hwnd, uint32_t message, uint32_t wparam, uint32_t lparam);
+static uint32_t guest_tid(const Cpu *cpu) { return recomp_read32(cpu->fs_base + 0x24); }
+static void discard_window_messages(uint32_t hwnd);
 
 // Classes and windows are real records: each window has its own procedure and
 // its own window longs (the game keeps its application pointer in one).
@@ -59,7 +63,7 @@ typedef struct {
 } WindowClass;
 typedef struct {
     bool     used;
-    uint32_t wndproc, userdata, style, exstyle, id;
+    uint32_t wndproc, userdata, style, exstyle, id, owner_tid;
     uint32_t extra[8];
 } WindowRecord;
 
@@ -107,11 +111,13 @@ static void create_window(Cpu *cpu, bool wide) {
     for (unsigned i = 0; i < g_class_count; ++i)
         if (class_ptr < 0x10000u ? class_ptr == 0xC100u + i : !strcasecmp(g_classes[i].name, name))
             wndproc = g_classes[i].wndproc;
+    pthread_mutex_lock(&g_queue_lock);
     unsigned slot = 0;
     while (slot < MAX_WINDOWS && g_windows[slot].used) ++slot;
-    if (slot == MAX_WINDOWS) { return_stdcall(cpu, 0, 12); return; }
+    if (slot == MAX_WINDOWS) { pthread_mutex_unlock(&g_queue_lock); return_stdcall(cpu, 0, 12); return; }
     g_windows[slot] = (WindowRecord){ .used = true, .wndproc = wndproc,
-        .exstyle = ARG32(0), .style = ARG32(3), .id = ARG32(9) };
+        .exstyle = ARG32(0), .style = ARG32(3), .id = ARG32(9), .owner_tid = guest_tid(cpu) };
+    pthread_mutex_unlock(&g_queue_lock);
     uint32_t hwnd = MAIN_WINDOW + slot;
     int32_t width = ARG32(6), height = ARG32(7);
 #ifdef ZUMA_REVENGE
@@ -132,9 +138,12 @@ WIN32_IMPORT(user32, CreateWindowExA) { create_window(cpu, false); }
 WIN32_IMPORT(user32, CreateWindowExW) { create_window(cpu, true); }
 
 WIN32_IMPORT(user32, DestroyWindow) {
+    pthread_mutex_lock(&g_queue_lock);
     WindowRecord *w = window_of(ARG32(0));
-    if (w) w->used = false;
-    return_stdcall(cpu, w != NULL, 1);
+    bool valid = w && w->owner_tid == guest_tid(cpu);
+    if (valid) { w->used = false; discard_window_messages(ARG32(0)); }
+    pthread_mutex_unlock(&g_queue_lock);
+    return_stdcall(cpu, valid, 1);
 }
 
 static uint32_t *window_long(uint32_t hwnd, int32_t index) {
@@ -325,26 +334,63 @@ WIN32_IMPORT(user32, SystemParametersInfoA) {
 #define MSG_QUEUE_SIZE 256
 
 typedef struct {
-    uint32_t hwnd;
-    uint32_t message;
-    uint32_t wparam;
-    uint32_t lparam;
+    uint32_t hwnd, message, wparam, lparam, owner_tid;
 } GuestMessage;
+
+typedef struct SentMessage {
+    struct SentMessage *next;
+    GuestMessage msg;
+    uint32_t result;
+    bool done;
+} SentMessage;
 
 static GuestMessage g_queue[MSG_QUEUE_SIZE];
 static unsigned g_queue_count;
-static pthread_mutex_t g_queue_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_queue_ready = PTHREAD_COND_INITIALIZER;
-
+static SentMessage *g_sent_head, *g_sent_tail;
 #define WM_QUIT 0x0012u
 
-static void post_message(uint32_t hwnd, uint32_t message, uint32_t wparam, uint32_t lparam) {
+// Revenge's PopDRM worker has its own GetMessage loop. It must never
+// drain or dispatch gameplay messages from the main thread's queue.
+static bool enqueue_locked(GuestMessage msg) {
+    if (g_queue_count == MSG_QUEUE_SIZE) return false;
+    g_queue[g_queue_count++] = msg;
+    pthread_cond_broadcast(&g_queue_ready);
+    return true;
+}
+
+static bool post_thread_message(uint32_t tid, uint32_t msg, uint32_t wp, uint32_t lp) {
     pthread_mutex_lock(&g_queue_lock);
-    if (g_queue_count < MSG_QUEUE_SIZE) {
-        g_queue[g_queue_count++] = (GuestMessage){ hwnd, message, wparam, lparam };
-        pthread_cond_signal(&g_queue_ready);
-    }
+    bool ok = tid && enqueue_locked((GuestMessage){0, msg, wp, lp, tid});
     pthread_mutex_unlock(&g_queue_lock);
+    return ok;
+}
+
+static bool post_message(uint32_t hwnd, uint32_t message, uint32_t wparam, uint32_t lparam) {
+    pthread_mutex_lock(&g_queue_lock);
+    WindowRecord *window = window_of(hwnd);
+    bool ok = window && enqueue_locked((GuestMessage){hwnd, message, wparam, lparam, window->owner_tid});
+    pthread_mutex_unlock(&g_queue_lock);
+    return ok;
+}
+
+// Caller holds g_queue_lock. Cancel pending synchronous requests before
+// reusing a window slot; senders must not outlive their target window.
+static void discard_window_messages(uint32_t hwnd) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < g_queue_count; ++i)
+        if (g_queue[i].hwnd != hwnd) g_queue[n++] = g_queue[i];
+    g_queue_count = n;
+    SentMessage **link = &g_sent_head;
+    g_sent_tail = NULL;
+    while (*link) {
+        SentMessage *request = *link;
+        if (request->msg.hwnd == hwnd) {
+            *link = request->next;
+            request->result = 0;
+            request->done = true;
+        } else { g_sent_tail = request; link = &request->next; }
+    }
+    pthread_cond_broadcast(&g_queue_ready);
 }
 
 void win32_post_input(uint32_t message, uint32_t wparam, uint32_t lparam) {
@@ -354,9 +400,38 @@ void win32_post_input(uint32_t message, uint32_t wparam, uint32_t lparam) {
 WIN32_IMPORT(user32, IsWindow) { return_stdcall(cpu, window_of(ARG32(0)) != NULL, 1); }
 WIN32_IMPORT(user32, PostMessageA) {
     uint32_t hwnd = ARG32(0);
-    bool valid = !hwnd || window_of(hwnd);
-    if (valid) post_message(hwnd, ARG32(1), ARG32(2), ARG32(3));
-    return_stdcall(cpu,valid,4);
+    bool ok = hwnd ? post_message(hwnd, ARG32(1), ARG32(2), ARG32(3))
+                   : post_thread_message(guest_tid(cpu), ARG32(1), ARG32(2), ARG32(3));
+    if (!ok) win32_set_last_error(1816u);
+    return_stdcall(cpu, ok, 4);
+}
+WIN32_IMPORT(user32, PostThreadMessageA) {
+    bool ok = post_thread_message(ARG32(0), ARG32(1), ARG32(2), ARG32(3));
+    if (!ok) win32_set_last_error(1444u);
+    return_stdcall(cpu, ok, 4);
+}
+
+// Sent messages execute only on the receiving thread, before retrieval
+// of a posted message. Never run guest WndProc with the queue lock held.
+static bool dispatch_sent_locked(Cpu *cpu) {
+    uint32_t tid = guest_tid(cpu);
+    SentMessage **link = &g_sent_head, *prev = NULL;
+    while (*link && (*link)->msg.owner_tid != tid) { prev = *link; link = &(*link)->next; }
+    SentMessage *request = *link;
+    if (!request) return false;
+    *link = request->next;
+    if (g_sent_tail == request) g_sent_tail = prev;
+    GuestMessage msg = request->msg;
+    WindowRecord *w = window_of(msg.hwnd);
+    uint32_t proc = w && w->owner_tid == tid ? w->wndproc : 0;
+    pthread_mutex_unlock(&g_queue_lock);
+    uint32_t args[] = {msg.hwnd, msg.message, msg.wparam, msg.lparam};
+    uint32_t result = proc ? recomp_call_guest(cpu, proc, 4, args) : 0;
+    pthread_mutex_lock(&g_queue_lock);
+    request->result = result;
+    request->done = true;
+    pthread_cond_broadcast(&g_queue_ready);
+    return true;
 }
 
 void win32_set_window_active(bool active) {
@@ -365,10 +440,11 @@ void win32_set_window_active(bool active) {
 }
 
 // Caller holds g_queue_lock. WM_QUIT bypasses the message filters.
-static bool queue_read(GuestMessage *out, uint32_t hwnd, uint32_t low, uint32_t high,
+static bool queue_read(GuestMessage *out, uint32_t tid, uint32_t hwnd, uint32_t low, uint32_t high,
                        bool remove) {
     for (unsigned i = 0; i < g_queue_count; ++i) {
         GuestMessage item = g_queue[i];
+        if (item.owner_tid != tid) continue;
         if (item.message != WM_QUIT &&
             ((hwnd && item.hwnd != (hwnd == UINT32_MAX ? 0 : hwnd)) ||
              ((low || high) && (item.message < low || item.message > high)))) continue;
@@ -399,7 +475,8 @@ WIN32_IMPORT(user32, PeekMessageA) {
     GuestMessage message;
     uint32_t hwnd = ARG32(1), low = ARG32(2), high = ARG32(3);
     pthread_mutex_lock(&g_queue_lock);
-    bool available = queue_read(&message, hwnd, low, high, remove_flag & 1u);
+    while (dispatch_sent_locked(cpu)) {}
+    bool available = queue_read(&message, guest_tid(cpu), hwnd, low, high, remove_flag & 1u);
     pthread_mutex_unlock(&g_queue_lock);
     if (available) write_message(msg, &message);
     return_stdcall(cpu, available, 5);
@@ -411,8 +488,11 @@ WIN32_IMPORT(user32, GetMessageA) {
     uint32_t hwnd = ARG32(1), low = ARG32(2), high = ARG32(3);
     GuestMessage message;
     pthread_mutex_lock(&g_queue_lock);
-    while (!queue_read(&message, hwnd, low, high, true))
+    for (;;) {
+        while (dispatch_sent_locked(cpu)) {}
+        if (queue_read(&message, guest_tid(cpu), hwnd, low, high, true)) break;
         pthread_cond_wait(&g_queue_ready, &g_queue_lock);
+    }
     pthread_mutex_unlock(&g_queue_lock);
     write_message(msg, &message);
     // Zero tells the guest loop to exit, which is correct only for WM_QUIT.
@@ -445,7 +525,7 @@ WIN32_IMPORT(user32, DispatchMessageA) {
     uint32_t msg = ARG32(0);
     uint32_t args[4];
     WindowRecord *window = msg ? window_of(recomp_read32(msg)) : NULL;
-    if (!window || !window->wndproc) {
+    if (!window || !window->wndproc || window->owner_tid != guest_tid(cpu)) {
         return_stdcall(cpu, 0, 1);
         return;
     }
@@ -468,15 +548,34 @@ WIN32_IMPORT(user32, DefWindowProcA) {
 
 WIN32_IMPORT(user32, SendMessageA) {
     uint32_t args[] = { ARG32(0), ARG32(1), ARG32(2), ARG32(3) };
-    uint32_t result = 0;
+    uint32_t result = 0, tid = guest_tid(cpu);
+    pthread_mutex_lock(&g_queue_lock);
     WindowRecord *window = window_of(args[0]);
-    if (window && window->wndproc)
-        result = recomp_call_guest(cpu, window->wndproc, 4, args);
+    if (window && window->wndproc) {
+        if (window->owner_tid == tid) {
+            uint32_t proc = window->wndproc;
+            pthread_mutex_unlock(&g_queue_lock);
+            result = recomp_call_guest(cpu, proc, 4, args);
+            return_stdcall(cpu, result, 4);
+            return;
+        }
+        SentMessage request = {.msg = {args[0],args[1],args[2],args[3],window->owner_tid}};
+        if (g_sent_tail) g_sent_tail->next = &request;
+        else g_sent_head = &request;
+        g_sent_tail = &request;
+        pthread_cond_broadcast(&g_queue_ready);
+        while (!request.done) {
+            // A receiving thread may synchronously send a message back.
+            if (!dispatch_sent_locked(cpu)) pthread_cond_wait(&g_queue_ready, &g_queue_lock);
+        }
+        result = request.result;
+    }
+    pthread_mutex_unlock(&g_queue_lock);
     return_stdcall(cpu, result, 4);
 }
 
 WIN32_IMPORT(user32, PostQuitMessage) {
-    post_message(0, WM_QUIT, ARG32(0), 0);
+    post_thread_message(guest_tid(cpu), WM_QUIT, ARG32(0), 0);
     return_stdcall_void(cpu, 1);
 }
 

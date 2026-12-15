@@ -526,7 +526,11 @@ WIN32_IMPORT(kernel32, HeapReAlloc) {
 }
 
 WIN32_IMPORT(kernel32, HeapSize) {
-    return_stdcall(cpu, guest_block_size(ARG32(2)), 3);
+    uint32_t size = guest_block_size(ARG32(2));
+    // HeapSize returns (SIZE_T)-1, not zero, on failure. MSVC CRT checks
+    // that sentinel before using the result as a buffer capacity.
+    if (!size) g_last_error = ERROR_INVALID_PARAMETER;
+    return_stdcall(cpu, size ? size : UINT32_MAX, 3);
 }
 
 // The guest uses Global* only for clipboard-style blocks; a plain allocation

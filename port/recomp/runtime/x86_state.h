@@ -204,6 +204,13 @@ static inline bool recomp_flag_sf(const Cpu *cpu) {
     return (cpu->flags_res & recomp_sign_bit(cpu->flags_size)) != 0;
 }
 
+// SSE truncating conversion: invalid (including NaN) produces the x86
+// integer-indefinite bit pattern, not ARM saturation or undefined C casts.
+static inline uint32_t recomp_trunc_i32(double value) {
+    return value > -2147483649.0 && value < 2147483648.0
+        ? (uint32_t)(int32_t)value : 0x80000000u;
+}
+
 // Full EFLAGS, for pushf/pushfd and for the few places that need the word.
 uint32_t recomp_flags_read(const Cpu *cpu);
 void recomp_flags_write(Cpu *cpu, uint32_t eflags);

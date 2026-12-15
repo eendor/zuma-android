@@ -63,7 +63,9 @@ static uint32_t locale_id(uint32_t id) {
 static void map_case(Cpu *cpu, uint32_t locale, unsigned argc) {
     uint32_t flags = ARG32(1) & ~0x80000000u, src = ARG32(2), dst = ARG32(4);
     int32_t n = (int32_t)ARG32(3), cap = (int32_t)ARG32(5);
-    if (!src || !n || cap < 0 || (cap && !dst) || ARG32(7)) {
+    // LCMapStringW has six arguments. Only LCMapStringEx validates
+    // its three additional arguments, in its own wrapper.
+    if (!src || !n || cap < 0 || (cap && !dst)) {
         win32_set_last_error(ERROR_INVALID_PARAMETER);
         return_stdcall(cpu, 0, argc);
         return;

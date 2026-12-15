@@ -430,7 +430,9 @@ class Recompiler(Emitter):
             decoded.append((insn.address, insn, stmts,
                             f"{insn.mnemonic} {insn.op_str}".strip()))
 
-        self.dead_flag_stores += drop_dead_flag_stores(decoded)
+        # Preserve every guest flag store in production. The local optimizer
+        # cannot model exception recovery, alternate entries or injected hooks.
+        # Correct x86 state is more important than this speculative speedup.
 
         body: list[str] = []
         for index, (addr, insn, stmts, text) in enumerate(decoded):

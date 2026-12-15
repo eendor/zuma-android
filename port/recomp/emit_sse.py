@@ -228,11 +228,11 @@ class SseMixin:
 
     def _op_cvttss2si(self, insn, ops):
         dst = self.operand(insn, ops[0])
-        return self.assign(dst, f"(uint32_t)(int32_t)({self._rhs_lane(insn, ops[1], 'f32', 0)})")
+        return self.assign(dst, f"recomp_trunc_i32({self._rhs_lane(insn, ops[1], 'f32', 0)})")
 
     def _op_cvttsd2si(self, insn, ops):
         dst = self.operand(insn, ops[0])
-        return self.assign(dst, f"(uint32_t)(int32_t)({self._rhs_lane(insn, ops[1], 'f64', 0)})")
+        return self.assign(dst, f"recomp_trunc_i32({self._rhs_lane(insn, ops[1], 'f64', 0)})")
 
     def _op_cvtss2sd(self, insn, ops):
         d = self._xmm_index(insn, ops[0])
@@ -270,7 +270,13 @@ class SseMixin:
         return self._packed_convert(insn, ops, "i32", "f64", 2, "double")
 
     def _op_cvttps2dq(self, insn, ops):
-        return self._packed_convert(insn, ops, "f32", "i32", 4, "int32_t")
+        d = self._xmm_index(insn, ops[0])
+        t = self.tmp()
+        lines = [f"Xmm {t};"]
+        for lane in range(4):
+            rhs = self._rhs_lane(insn, ops[1], "f32", lane)
+            lines.append(f"{t}.u32[{lane}] = recomp_trunc_i32({rhs});")
+        return lines + [f"cpu->xmm[{d}] = {t};"]
 
     # -- compares -----------------------------------------------------------
     def _compare(self, insn, ops, field: str):
@@ -315,6 +321,15 @@ class SseMixin:
             source = t if lane < 2 else s
             lines.append(f"cpu->xmm[{d}].u32[{lane}] = {source}.u32[{sel}];")
         return lines
+
+    def _op_shufpd(self, insn, ops):
+        d = self._xmm_index(insn, ops[0])
+        imm = ops[2].imm & 3
+        t, u = self.tmp(), self.tmp()
+        return [f"Xmm {t} = cpu->xmm[{d}];",
+                f"Xmm {u} = {self._xmm_source(insn, ops[1])};",
+                f"cpu->xmm[{d}].u64[0] = {t}.u64[{imm & 1}];",
+                f"cpu->xmm[{d}].u64[1] = {u}.u64[{(imm >> 1) & 1}];"]
 
     def _op_unpcklps(self, insn, ops):
         d = self._xmm_index(insn, ops[0])

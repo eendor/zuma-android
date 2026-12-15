@@ -294,7 +294,6 @@ RET(user32, MoveWindow, 1, 6)
 RET(user32, ReleaseCapture, 1, 0)
 RET(user32, SetCapture, 0, 1)
 RET(user32, SetTimer, ARG32(1) ? ARG32(1) : 1, 4)
-RET(user32, PostThreadMessageA, 1, 4)
 RET(user32, WindowFromPoint, win32_input_window(), 2)
 
 

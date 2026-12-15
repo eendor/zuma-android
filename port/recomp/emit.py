@@ -469,15 +469,26 @@ class Emitter(X87Mixin, MiscMixin, SimdMixin, SseMixin, Lifter):
         amount = self.operand(insn, ops[1]) if len(ops) > 1 else Operand("imm", 1, "1u")
         size = dst.size
         bits = size * 8
-        a, c, res = self.tmp(), self.tmp(), self.tmp()
+        a, c, res, masked = self.tmp(), self.tmp(), self.tmp(), self.tmp()
         if left:
             expr = f"(({a} << {c}) | ({a} >> ({bits} - {c})))"
         else:
             expr = f"(({a} >> {c}) | ({a} << ({bits} - {c})))"
         return [f"uint32_t {a} = {dst.read} & {MASK[size]};",
-                f"uint32_t {c} = ({amount.read}) & {bits - 1}u;",
+                f"uint32_t {masked} = ({amount.read}) & 31u;",
+                f"uint32_t {c} = {masked} & {bits - 1}u;",
                 f"uint32_t {res} = {c} ? ({expr} & {MASK[size]}) : {a};"] \
-            + self.assign(dst, res)
+            + self.assign(dst, res) + self._rotate_flags(res, masked, bits, left)
+
+    def _rotate_flags(self, res, count, bits, left):
+        f = self.tmp()
+        cf = f"({res} & 1u)" if left else f"(({res} >> {bits - 1}) & 1u)"
+        of = (f"(({res} >> {bits - 1}) ^ {cf}) & 1u" if left else
+              f"(({res} >> {bits - 1}) ^ ({res} >> {bits - 2})) & 1u")
+        return [f"if ({count}) {{", f"  uint32_t {f} = recomp_flags_read(cpu);",
+                f"  {f} = ({f} & ~FLAG_CF) | ({cf} ? FLAG_CF : 0u);",
+                f"  if ({count} == 1u) {f} = ({f} & ~FLAG_OF) | (({of}) ? FLAG_OF : 0u);",
+                f"  recomp_flags_write(cpu, {f});", "}"]
 
     def _op_rol(self, insn, ops):
         return self._rotate(insn, ops, True)
