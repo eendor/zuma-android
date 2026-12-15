@@ -2,12 +2,6 @@
 
 Two standalone ARM64 Android ports built by statically recompiling the original x86 game logic to C and compiling it with the Android NDK. The games use Vulkan for rendering and have separate icons, profiles and saves.
 
-## What changed in v0.1.1
-
-Both games now allocate less graphics memory at startup, choose a compatible Vulkan texture format and use the display buffer count reported by the driver. The installer also handles partial asset reads and refreshes the game executable on the first launch after updating.
-
-Both renderers passed offscreen tests on a Mali-G76 using BGRA and RGBA textures. **Dimensity 6080 compatibility is still unconfirmed.** The previous release was reported to close on that chipset.
-
 ## Install
 
 Download the APK for each game you want to play. Both can be installed on the same phone. The build archive is only needed for development.
@@ -19,7 +13,7 @@ Download the APK for each game you want to play. Both can be installed on the sa
 
 Requires an ARM64 Android device with Android 8.0 or later and Vulkan 1.0 support. Open the downloaded APK on the phone and follow Android’s installation prompts. These are debug-signed builds.
 
-**Updating from v0.1.0?** Install the APK over the existing app and choose **Update**. Uninstalling removes local saves. Saves stay on the original phone when you install the game on another device.
+**Already have an earlier copy?** Install the APK over the existing app and choose **Update**. Uninstalling removes local saves.
 
 [Release notes](https://github.com/eendor/zuma-android/releases/latest) · [SHA-256 checksums](https://github.com/eendor/zuma-android/releases/latest/download/SHA256SUMS.txt)
 
@@ -27,7 +21,7 @@ Touch to aim and release to shoot. A second finger swaps the ball. The on-screen
 
 ## Current status
 
-Both games have been tested on a Mali-G76 phone with a 60 Hz screen. Gameplay, touch controls, music and sound effects worked in testing. Deluxe ran around 58–60 FPS. Revenge reached 60 FPS in some scenes and ran slower in others. Revenge can take about a minute to load, particularly on first launch. The large Revenge APK contains PNG versions of the game’s JPEG 2000 images.
+Both games have been tested on a Mali-G76 phone with a 60 Hz screen and on an itel P70 (PowerVR GE8320). Gameplay, touch controls, music and sound effects worked in testing. Deluxe ran around 58–60 FPS. Revenge reached 60 FPS in some scenes and ran slower in others. Revenge can take about a minute to load, particularly on first launch. The large Revenge APK contains PNG versions of the game’s JPEG 2000 images.
 
 Progress is stored locally. Steam features are unavailable. Deluxe uses a two-second fallback if shutdown stalls. Testing covered early gameplay and level completion.
 
