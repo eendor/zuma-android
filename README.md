@@ -21,6 +21,8 @@ Touch to aim and release to shoot. A second finger swaps the ball. The on-screen
 
 ## Current status
 
+Zuma Deluxe 0.1.3 (December 16, 2026) gives Deluxe the same full guest heap Revenge already had. Deluxe previously kept a smaller heap and could close after several games in one session; Revenge is unchanged at 0.1.2.
+
 The December 15, 2026 refresh of v1.0.0 (APK version 0.1.2) includes fixes for thread-owned Windows message queues and cross-thread message dispatch, addressing the queue inconsistency observed in the recurring Revenge mid-game exit. It also includes CPU-flag, SIMD, locale and heap compatibility corrections. All six regression tests pass. The patched Revenge test build reached level 6 on a physical Android device; the temporary crash instrumentation is excluded from the release APKs. Longer sessions and other devices still need validation. Occasional frame-rate drops remain under investigation. Install over the existing version to retain saves.
 
 Both games have been tested on a Mali-G76 phone with a 60 Hz screen and on an itel P70 (PowerVR GE8320). Gameplay, touch controls, music and sound effects worked in testing. Deluxe ran around 58–60 FPS. Revenge reached 60 FPS in some scenes and ran slower in others. Revenge can take about a minute to load, particularly on first launch. The large Revenge APK contains PNG versions of the game’s JPEG 2000 images.
