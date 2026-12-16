@@ -45,8 +45,13 @@ WIN32_IMPORT(kernel32, GetLogicalProcessorInformation) {
 
 // MEM_RESERVE granularity is 64 KiB. This range is separate from the heap,
 // module images and worker stacks. Decommitting restores a PROT_NONE page.
+#ifdef RECOMP_COMPACT
+#define VM_START recomp_layout.vm_start
+#define VM_LIMIT recomp_layout.vm_limit
+#else
 #define VM_START 0x58000000u
 #define VM_LIMIT 0x60000000u
+#endif
 #define VM_RESERVE 0x2000u
 #define VM_COMMIT  0x1000u
 #define VM_RELEASE 0x8000u

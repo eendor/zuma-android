@@ -110,7 +110,14 @@ WIN32_IMPORT(winmm, timeSetEvent) {
         timer->id = next_timer_id;
         timers[i] = timer;
         pthread_t thread;
-        if (pthread_create(&thread, NULL, timer_thread, timer) == 0) {
+        // Same stack as CreateThread workers: callbacks run recompiled guest
+        // code on this host stack, and 32-bit Android's default is small.
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 8u << 20);
+        int created = pthread_create(&thread, &attr, timer_thread, timer);
+        pthread_attr_destroy(&attr);
+        if (created == 0) {
             pthread_detach(thread);
             id = timer->id;
         } else timers[i] = NULL;

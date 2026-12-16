@@ -26,7 +26,24 @@ extern "C" {
 // guest wild pointer faults instead of silently corrupting host state.
 extern uint8_t *recomp_mem_base;
 
+#if UINTPTR_MAX == 0xffffffffu
+// 32-bit hosts (armeabi-v7a) cannot reserve 4 GiB, so the runtime packs the
+// heap, VirtualAlloc range, stacks and thread blocks into one smaller span
+// starting at guest address 0. The span size is chosen at startup from the
+// address space the process actually has free.
+#define RECOMP_COMPACT 1
+typedef struct {
+    uint32_t span;
+    uint32_t heap_base, heap_limit;
+    uint32_t vm_start, vm_limit;
+    uint32_t worker_base, worker_stride, worker_stack;
+    uint32_t stack_top, peb, tib;
+} RecompLayout;
+extern RecompLayout recomp_layout;
+#define RECOMP_GUEST_SIZE ((uint64_t)recomp_layout.span)
+#else
 #define RECOMP_GUEST_SIZE ((uint64_t)1 << 32)
+#endif
 
 static inline void *recomp_ptr(uint32_t addr) { return recomp_mem_base + addr; }
 

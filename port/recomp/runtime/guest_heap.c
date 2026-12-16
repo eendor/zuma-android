@@ -71,12 +71,22 @@ typedef struct {
     bool     frozen_after_capture;
 } HeapArena;
 
+#ifdef RECOMP_COMPACT
+static HeapArena g_main_arena;
+
+// Called once by recomp_reserve_address_space before any allocation.
+void guest_heap_set_range(uint32_t base, uint32_t limit) {
+    g_main_arena.base = g_main_arena.committed_end = g_main_arena.heap_end = base;
+    g_main_arena.limit = limit;
+}
+#else
 static HeapArena g_main_arena = {
     .base = HEAP_BASE,
     .limit = HEAP_LIMIT,
     .committed_end = HEAP_BASE,
     .heap_end = HEAP_BASE,
 };
+#endif
 
 static HeapArena g_snap_arenas[SNAP_ARENA_COUNT] = {
     { .base = SNAP0_BASE, .limit = SNAP0_LIMIT, .committed_end = SNAP0_BASE, .heap_end = SNAP0_BASE },

@@ -6,7 +6,8 @@ param(
     [int]$Jobs = 8,
     [ValidateSet('zd','zr')][string]$Id = 'zd',
     [switch]$RuntimeOnly,
-    [switch]$PackageVerified
+    [switch]$PackageVerified,
+    [ValidateSet('arm64-v8a','armeabi-v7a')][string]$Abi = 'arm64-v8a'
 )
 $ErrorActionPreference = 'Stop'
 $env:PYTHONDONTWRITEBYTECODE = '1'
@@ -24,8 +25,10 @@ if (!$Game) { $Game = if ($revenge) { "Zuma's Revenge" } else { 'Zuma Deluxe' }
     $Game = Join-Path (Split-Path $root) $Game
 }
 $Game = (Get-Item -LiteralPath $Game).FullName
-$out = "$work\apk"
-$obj = "$work\obj"
+$v7 = $Abi -eq 'armeabi-v7a'
+$out = if ($v7) { "$work\apk-armv7" } else { "$work\apk" }
+$obj = if ($v7) { "$work\obj-armv7" } else { "$work\obj" }
+$target = if ($v7) { 'armv7a-linux-androideabi26' } else { 'aarch64-linux-android26' }
 $src = "$work\src"
 $mpt = (Get-ChildItem "$root\third_party\libopenmpt-*+release" -Directory)[0].FullName
 $llvm = "$Ndk\toolchains\llvm\prebuilt\windows-x86_64\bin"
@@ -33,7 +36,7 @@ $glue = "$Ndk\sources\android\native_app_glue"
 $tools = "$Sdk\build-tools\35.0.0"
 function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed" } }
 
-New-Item -ItemType Directory -Force $obj, "$work\gen", "$out\lib\arm64-v8a" | Out-Null
+New-Item -ItemType Directory -Force $obj, "$work\gen", "$out\lib\$Abi" | Out-Null
 
 foreach ($stage in 'vert', 'frag') {
     $name = if ($stage -eq 'vert') { 'kQuadVert' } else { 'kQuadFrag' }
@@ -72,7 +75,7 @@ python "$root\recomp\gen_dispatch.py" "$work\zuma.json" $src --entries "$src\emi
 python "$root\recomp\gen_imports.py" "$work\zuma.json" $src --guest-module Zuma --guest-module Zuma.exe @importArgs | Out-Null; Check 'gen_imports'
 python "$root\recomp\gen_modules.py" $src --exe "$work\zuma.json" --exe-file "$work\Zuma.exe" @moduleArgs; Check 'gen_modules'
 
-$common = @('--target=aarch64-linux-android26', '-fPIC', '-ffunction-sections', '-fdata-sections')
+$common = @("--target=$target", '-fPIC', '-ffunction-sections', '-fdata-sections')
 $cflags = $common + @('-O2', '-fno-strict-aliasing', '-fwrapv', '-Wno-unused-label', '-Wno-unused-variable',
     '-Wno-unused-but-set-variable', "-I$src", "-I$root\recomp\runtime", "-I$work\gen",
     "-I$mpt", "-I$mpt\include\stb_vorbis", "-I$glue")
@@ -117,8 +120,8 @@ if ($failed) { $failed | ForEach-Object { $_ }; throw 'compilation failed' }
 
 $response = "$obj\link.rsp"
 $units | ForEach-Object { '"' + "$obj\$($_.name).o".Replace('\', '/') + '"' } | Set-Content $response
-$lib = "$out\lib\arm64-v8a\libzuma.so"
-& "$llvm\clang++.exe" --target=aarch64-linux-android26 -shared -static-libstdc++ '-Wl,--gc-sections' `
+$lib = "$out\lib\$Abi\libzuma.so"
+& "$llvm\clang++.exe" "--target=$target" -shared -static-libstdc++ '-Wl,--gc-sections' `
     '-Wl,-Bsymbolic-functions' '-Wl,--no-undefined' '-Wl,-z,max-page-size=16384' -u zuma_create `
     "@$response" -o $lib -landroid -llog -lvulkan -laaudio -lOpenSLES -lz -lm -ldl
 Check 'link'
@@ -180,6 +183,7 @@ if (-not (Test-Path $keystore)) {
 }
 $apk = "$root\ZumaDeluxe-arm64.apk"
 if ($revenge) { $apk = "$root\ZumasRevenge-arm64.apk" }
+if ($v7) { $apk = $apk.Replace('-arm64.apk', '-armv7.apk') }
 if ($RuntimeOnly) { $apk = "$work\runtime-test.apk" }
 & "$tools\apksigner.bat" sign --ks $keystore --ks-pass pass:android --out $apk "$out\aligned.apk"; Check 'apksigner'
 Write-Host ("built {0} ({1:N1} MB)" -f $apk, ((Get-Item $apk).Length / 1MB))

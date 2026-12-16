@@ -47,6 +47,132 @@ const char *recomp_pe_last_error(void) { return g_pe_last_error; }
 // One 4 GiB PROT_NONE reservation. Guest pointers are 32-bit, so every access
 // is `base + addr` with no bounds check, and a wild guest pointer lands on an
 // unmapped page and faults here instead of corrupting the host.
+#ifdef RECOMP_COMPACT
+#define MAIN_STACK_SIZE (8u << 20)
+#define WORKER_COUNT_COMPACT 16u
+#define TIB_SIZE_COMPACT 0x10000u
+RecompLayout recomp_layout;
+void guest_heap_set_range(uint32_t base, uint32_t limit);
+
+// Images sit below this (Zuma.exe ends well under 32 MiB). Guest fixed-base
+// modules above the span (Revenge's j2k-codec.dll) get their own host range
+// at base + address, so base is chosen where both ranges are free.
+#define COMPACT_IMAGE_END 0x02000000u
+typedef struct { uint32_t addr, size; } FixedRegion;
+static const FixedRegion k_fixed_regions[] = {
+#ifdef ZUMA_REVENGE
+    { 0x51000000u, 0x00100000u },
+#endif
+    { 0, 0 },
+};
+
+static void compact_layout(uint32_t heap) {
+    RecompLayout *l = &recomp_layout;
+    l->heap_base = COMPACT_IMAGE_END;
+    l->heap_limit = l->heap_base + heap;
+    l->vm_start = l->heap_limit;
+    l->vm_limit = l->vm_start + (64u << 20);
+    l->worker_stride = 4u << 20;
+    l->worker_stack = 2u << 20;
+    l->worker_base = l->vm_limit;
+    uint32_t workers_end = l->worker_base + WORKER_COUNT_COMPACT * l->worker_stride;
+    l->stack_top = workers_end + 0x10000u + MAIN_STACK_SIZE;
+    l->peb = l->stack_top + 0x10000u;
+    l->tib = l->peb + TIB_SIZE_COMPACT;
+    l->span = l->tib + TIB_SIZE_COMPACT;
+}
+
+typedef struct { uint64_t start, end; } Gap;
+
+static unsigned free_gaps(Gap *gaps, unsigned max) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+    unsigned n = 0;
+    uint64_t prev = 0x10000u;
+    char line[512];
+    while (n < max && fgets(line, sizeof(line), f)) {
+        unsigned long long s, e;
+        if (sscanf(line, "%llx-%llx", &s, &e) != 2) continue;
+        if (s > prev) gaps[n++] = (Gap){ prev, s };
+        if (e > prev) prev = e;
+    }
+    fclose(f);
+    if (n < max && prev < 0xFFFF0000u) gaps[n++] = (Gap){ prev, 0xFFFF0000u };
+    return n;
+}
+
+static int map_exact(uint64_t host, uint32_t size) {
+    void *want = (void *)(uintptr_t)host;
+    void *p = mmap(want, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return -1;
+    if (p != want) { munmap(p, size); return -1; }
+    return 0;
+}
+
+static int compact_try(void) {
+    uint32_t span = recomp_layout.span;
+    unsigned fixed = sizeof(k_fixed_regions) / sizeof(k_fixed_regions[0]) - 1;
+    if (!fixed) {
+        void *p = mmap(NULL, span, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (p == MAP_FAILED) return -1;
+        recomp_mem_base = (uint8_t *)p;
+        return 0;
+    }
+    Gap gaps[256];
+    unsigned n = free_gaps(gaps, 256);
+    const uint64_t align = 0x10000u;
+    // Only one fixed region is needed today; pick a base that places the
+    // span in one gap and that region in another (or the same) gap.
+    const FixedRegion *r = &k_fixed_regions[0];
+    for (unsigned i = 0; i < n; ++i) {
+        uint64_t lo1 = (gaps[i].start + align - 1) & ~(align - 1);
+        if (gaps[i].end < lo1 + span) continue;
+        uint64_t hi1 = gaps[i].end - span;
+        for (unsigned j = 0; j < n; ++j) {
+            for (int wrap = 0; wrap < 2; ++wrap) {
+                // host(region) = base + addr (mod 2^32)
+                int64_t lo2 = (int64_t)gaps[j].start - r->addr + (wrap ? ((int64_t)1 << 32) : 0);
+                int64_t hi2 = (int64_t)gaps[j].end - r->size - r->addr + (wrap ? ((int64_t)1 << 32) : 0);
+                int64_t lo = lo2 > (int64_t)lo1 ? lo2 : (int64_t)lo1;
+                int64_t hi = hi2 < (int64_t)hi1 ? hi2 : (int64_t)hi1;
+                lo = (lo + (int64_t)align - 1) & ~(int64_t)(align - 1);
+                if (lo > hi || lo < 0) continue;
+                uint64_t base = (uint64_t)lo;
+                uint64_t region = (base + r->addr) & 0xFFFFFFFFu;
+                if (region < base + span && region + r->size > base) continue;
+                if (map_exact(base, span) != 0) continue;
+                if (map_exact(region, r->size) != 0) { munmap((void *)(uintptr_t)base, span); continue; }
+                recomp_mem_base = (uint8_t *)(uintptr_t)base;
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+int recomp_guest_mapped(uint32_t start, uint64_t end) {
+    if (end <= recomp_layout.span) return 1;
+    for (const FixedRegion *r = k_fixed_regions; r->size; ++r)
+        if (start >= r->addr && end <= (uint64_t)r->addr + r->size) return 1;
+    return 0;
+}
+
+int recomp_reserve_address_space(void) {
+    if (recomp_mem_base) return 0;
+    static const uint32_t heaps_mib[] = { 768, 640, 512, 384, 320, 256, 192 };
+    for (unsigned i = 0; i < sizeof(heaps_mib) / sizeof(heaps_mib[0]); ++i) {
+        compact_layout(heaps_mib[i] << 20);
+        if (compact_try() == 0) {
+            guest_heap_set_range(recomp_layout.heap_base, recomp_layout.heap_limit);
+            fprintf(stderr, "recomp: compact guest space %u MiB (heap %u MiB) at %p\n",
+                    recomp_layout.span >> 20, heaps_mib[i], (void *)recomp_mem_base);
+            return 0;
+        }
+    }
+    fprintf(stderr, "recomp: cannot reserve a compact guest space: %s\n", strerror(errno));
+    return -1;
+}
+#else
 int recomp_reserve_address_space(void) {
     if (recomp_mem_base) return 0;
     void *base = mmap(NULL, RECOMP_GUEST_SIZE, PROT_NONE,
@@ -59,12 +185,17 @@ int recomp_reserve_address_space(void) {
     recomp_mem_base = (uint8_t *)base;
     return 0;
 }
+#endif
 
 static int commit(uint32_t addr, uint32_t size, int prot) {
     uint64_t mask = (uint32_t)getpagesize() - 1u;
     uint32_t start = addr & ~mask;
     uint64_t end = ((uint64_t)addr + size + mask) & ~mask;
+#ifdef RECOMP_COMPACT
+    if (!size || !recomp_guest_mapped(start, end)) return -1;
+#else
     if (!size || end > RECOMP_GUEST_SIZE) return -1;
+#endif
     void *p = mmap(recomp_mem_base + start, (size_t)(end - start),
                    prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     if (p == MAP_FAILED) {
@@ -539,7 +670,11 @@ void recomp_leave_loader(void) {
     while (g_loader_depth) unlock_loader();
 }
 
+#ifdef RECOMP_COMPACT
+#define WORKER_COUNT WORKER_COUNT_COMPACT
+#else
 #define WORKER_COUNT 30u
+#endif
 #define TLS_OFFSET   0x1000u
 static uint32_t g_thread_tibs[WORKER_COUNT + 1];
 
@@ -790,12 +925,21 @@ bool recomp_attach_process(Cpu *cpu) {
 // The guest reads the Thread Information Block through FS. Only the fields
 // MSVC-generated code and the CRT actually touch are provided; anything else
 // stays zero so an unexpected read is visibly wrong rather than plausible.
+#ifdef RECOMP_COMPACT
+#define TIB_ADDR    recomp_layout.tib
+#define PEB_ADDR    recomp_layout.peb
+#define STACK_TOP   recomp_layout.stack_top
+#define STACK_SIZE  MAIN_STACK_SIZE
+#define WORKER_BASE recomp_layout.worker_base
+#define WORKER_STRIDE recomp_layout.worker_stride
+#else
 #define TIB_ADDR    0x7FFD0000u
 #define PEB_ADDR    0x7FFC0000u
 #define STACK_TOP   0x7F000000u
 #define STACK_SIZE  (8u << 20)
 #define WORKER_BASE 0x60000000u
 #define WORKER_STRIDE (16u << 20)
+#endif
 #define TIB_SIZE    0x10000u
 
 static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -814,6 +958,9 @@ static void free_worker_slot(unsigned slot) {
 int recomp_init_thread(Cpu *cpu, uint32_t requested_stack, bool main_thread) {
     uint32_t tib = TIB_ADDR, top = STACK_TOP;
     uint32_t size = STACK_SIZE;
+#ifdef RECOMP_COMPACT
+    if (!main_thread) size = recomp_layout.worker_stack;
+#endif
     unsigned slot = WORKER_COUNT;
     if (main_thread) {
         if (commit(PEB_ADDR, TIB_SIZE, PROT_READ | PROT_WRITE) != 0) return -1;

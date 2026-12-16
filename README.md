@@ -1,17 +1,17 @@
 # Zuma for Android
 
-Two standalone ARM64 Android ports built by statically recompiling the original x86 game logic to C and compiling it with the Android NDK. The games use Vulkan for rendering and have separate icons, profiles and saves.
+Two standalone Android ports (ARM64 and 32-bit ARM) built by statically recompiling the original x86 game logic to C and compiling it with the Android NDK. The games use Vulkan for rendering and have separate icons, profiles and saves.
 
 ## Install
 
 Download the APK for each game you want to play. Both can be installed on the same phone. The build archive is only needed for development.
 
-| Game | Download | Package |
-| --- | --- | --- |
-| Zuma Deluxe | [ZumaDeluxe-arm64.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumaDeluxe-arm64.apk) | `org.zuma.deluxe.recomp` |
-| Zuma’s Revenge | [ZumasRevenge-arm64.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumasRevenge-arm64.apk) | `org.zuma.revenge.recomp` |
+| Game | Most phones (64-bit) | Older 32-bit phones | Package |
+| --- | --- | --- | --- |
+| Zuma Deluxe | [ZumaDeluxe-arm64.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumaDeluxe-arm64.apk) | [ZumaDeluxe-armv7.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumaDeluxe-armv7.apk) | `org.zuma.deluxe.recomp` |
+| Zuma’s Revenge | [ZumasRevenge-arm64.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumasRevenge-arm64.apk) | [ZumasRevenge-armv7.apk](https://github.com/eendor/zuma-android/releases/latest/download/ZumasRevenge-armv7.apk) | `org.zuma.revenge.recomp` |
 
-Requires an ARM64 Android device with Android 8.0 or later and Vulkan 1.0 support. Open the downloaded APK on the phone and follow Android’s installation prompts. These are debug-signed builds.
+Requires Android 8.0 or later and Vulkan 1.0 support. Use the 64-bit APK unless Android says the app is not compatible with your phone; some budget phones (for example many Android Go models) only run 32-bit apps, and those need the armv7 APK. Open the downloaded APK on the phone and follow Android’s installation prompts. These are debug-signed builds.
 
 **Already have an earlier copy?** Install the APK over the existing app and choose **Update**. Uninstalling removes local saves.
 
@@ -20,6 +20,8 @@ Requires an ARM64 Android device with Android 8.0 or later and Vulkan 1.0 suppor
 Touch to aim and release to shoot. A second finger swaps the ball. The on-screen keyboard handles player names.
 
 ## Current status
+
+The 32-bit (armeabi-v7a) builds added December 16, 2026 pack the game's memory into a smaller block that fits a 32-bit app, sized to the memory the phone has free. They boot, render and play music in a 32-bit ARM Android emulator but have not yet been tested on a physical 32-bit phone. Reports from 32-bit phones are welcome.
 
 Zuma Deluxe 0.1.3 (December 16, 2026) gives Deluxe the same full guest heap Revenge already had. Deluxe previously kept a smaller heap and could close after several games in one session; Revenge is unchanged at 0.1.2.
 
@@ -43,7 +45,9 @@ python -m pip install capstone==5.0.9 pefile==2024.8.26 Pillow==11.3.0
 ./port/build.ps1 -Id zr
 ```
 
-The scripts place both APKs in `port/` and use the local Android debug keystore. A local build signed with a different key cannot update a release installation in place.
+Add `-Abi armeabi-v7a` to either command for the 32-bit build (`*-armv7.apk`); it uses separate object and package folders, so both ABIs can be built side by side.
+
+The scripts place the APKs in `port/` and use the local Android debug keystore. A local build signed with a different key cannot update a release installation in place.
 
 To regenerate the C from the supplied export, run `./port/lift.ps1 -Id zd` or `./port/lift.ps1 -Id zr` before building. This replaces that game’s generated source directory. Creating a new export with `port/export.ps1` requires IDA and its Python integration.
 
