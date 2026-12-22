@@ -25,7 +25,24 @@ int main(int argc, char **argv) {
     for(int i=0;i<12;i++) {
         zvk_clear(NULL,0xff000000);
         zvk_draw(&state,v,4);
+        zvk_set_original_aspect(i >= 3 && i < 9);
+        if (i == 6) {
+#ifdef ZUMA_REVENGE
+            float u = 109.f/2048, t = 94.f/1024;
+#else
+            float u = 108.f/2048, t = 108.f/1024;
+#endif
+            float x = g_width/4.f, y = g_height/2.f;
+            ZvkVertex frog[] = {{x-54,y-54,0,0,~0u},{x-54,y+54,0,t,~0u},
+                                {x+54,y-54,u,0,~0u},{x+54,y+54,u,t,~0u}};
+            zvk_draw(&state,frog,4);
+        }
         zvk_present();
+        int32_t gx, gy;
+        zvk_window_to_logical(400,360,&gx,&gy);
+        int expected = i >= 3 && i < 9 ? g_width/4 : g_width*5/16;
+        if (gx != expected || gy != g_height/2) return 8;
+        if (zvk_on_frog(400,360) != (i == 6) || zvk_on_frog(640,360)) return 9;
         if (!g_swapchain) return 4;
         AImage *frame=NULL;
         for(int k=0;k<100 && !frame;k++) {

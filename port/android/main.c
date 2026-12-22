@@ -404,8 +404,19 @@ static bool type_key(int32_t code, int32_t meta) {
     return true;
 }
 
-// Drag to aim, lift to click (which fires). A second finger is the right
-// button (swap balls).
+static char aspect_path[600];
+static bool original_aspect;
+
+static void toggle_aspect(void) {
+    original_aspect = !original_aspect;
+    zvk_set_original_aspect(original_aspect);
+    if (original_aspect) {
+        FILE *file = fopen(aspect_path, "w");
+        if (file) fclose(file);
+    } else unlink(aspect_path);
+}
+
+// Wait for the first pointer lift to distinguish two fingers from three.
 static int32_t on_input(struct android_app *app, AInputEvent *event) {
     (void)app;
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY) {
@@ -418,26 +429,39 @@ static int32_t on_input(struct android_app *app, AInputEvent *event) {
         return type_key(code, AKeyEvent_getMetaState(event));
     }
     if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION) return 0;
-    static bool swapped;
+    static bool handled, multi, frog;
     int action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
     float x = AMotionEvent_getX(event, 0), y = AMotionEvent_getY(event, 0);
     switch (action) {
         case AMOTION_EVENT_ACTION_DOWN:
-            swapped = false;
+            handled = multi = false;
+            frog = zvk_on_frog(x, y);
             mouse(WM_MOUSEMOVE, x, y, 0);
             break;
         case AMOTION_EVENT_ACTION_MOVE:
-            if (!swapped) mouse(WM_MOUSEMOVE, x, y, 0);
-            break;
-        case AMOTION_EVENT_ACTION_POINTER_DOWN:
-            if (!swapped) {
-                mouse(WM_RBUTTONDOWN, x, y, 2);
-                mouse(WM_RBUTTONUP, x, y, 0);
-                swapped = true;
+            if (!handled && !multi) {
+                if (frog && !zvk_on_frog(x, y)) frog = false;
+                mouse(WM_MOUSEMOVE, x, y, 0);
             }
             break;
+        case AMOTION_EVENT_ACTION_POINTER_DOWN:
+            multi = true;
+            if (!handled && AMotionEvent_getPointerCount(event) == 3) {
+                toggle_aspect();
+                handled = true;
+            }
+            break;
+        case AMOTION_EVENT_ACTION_CANCEL:
+            handled = true;
+            break;
+        case AMOTION_EVENT_ACTION_POINTER_UP:
         case AMOTION_EVENT_ACTION_UP:
-            if (!swapped) {
+            if (handled) break;
+            handled = true;
+            if (multi || (frog && zvk_on_frog(x, y))) {
+                mouse(WM_RBUTTONDOWN, x, y, 2);
+                mouse(WM_RBUTTONUP, x, y, 0);
+            } else {
                 mouse(WM_LBUTTONDOWN, x, y, 1);
                 mouse(WM_LBUTTONUP, x, y, 0);
                 // Tapping the text box again brings a dismissed keyboard back.
@@ -516,6 +540,9 @@ void android_main(struct android_app *app) {
         g_assets = app->activity->assetManager;
         snprintf(g_data, sizeof(g_data), "%s", app->activity->internalDataPath);
         mkdir(g_data, 0700);
+        snprintf(aspect_path, sizeof(aspect_path), "%s/.original-aspect", g_data);
+        original_aspect = access(aspect_path, F_OK) == 0;
+        zvk_set_original_aspect(original_aspect);
         pthread_t thread;
         pthread_attr_t attr;
         pthread_attr_init(&attr);

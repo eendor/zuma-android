@@ -37,6 +37,8 @@ void zvk_draw(const ZvkState *state, const ZvkVertex *vertices, uint32_t count);
 void zvk_clear(const int32_t *rect, uint32_t argb);
 void zvk_readback(uint32_t *argb);            // logical width * height
 void zvk_present(void);
+void zvk_set_original_aspect(bool enabled);
+bool zvk_on_frog(float x, float y);
 
 // Maps a surface pixel to a logical pixel through the letterbox.
 void zvk_window_to_logical(float x, float y, int32_t *out_x, int32_t *out_y);

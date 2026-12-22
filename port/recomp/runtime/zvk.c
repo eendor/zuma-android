@@ -7,6 +7,7 @@
 
 #include <android/log.h>
 #include <pthread.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -77,7 +78,12 @@ static uint32_t g_family;
 static VkFormat g_format = VK_FORMAT_B8G8R8A8_UNORM;
 static uint32_t g_swap_count;
 static VkExtent2D g_extent;
-static struct { int32_t x, y, w, h; } g_view = { 0, 0, 640, 480 };
+static pthread_mutex_t g_view_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool original_aspect;
+typedef struct { int32_t x, y, w, h; uint32_t width, height; } View;
+static View g_view = { 0, 0, 640, 480, 640, 480 };
+typedef struct { bool visible; float x, y; } Frog;
+static Frog drawing_frog, displayed_frog;
 static uint32_t g_screen_w = 1920, g_screen_h = 1080;
 
 static uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags flags) {
@@ -543,6 +549,25 @@ void zvk_texture_destroy(ZvkTexture *texture) {
     pthread_mutex_unlock(&g_lock);
 }
 
+// Identify the shooter sprite by its source rectangle, independent of
+// texture padding and rotation. Use the diagonal midpoint for moving frogs.
+static void track_frog(const Image *image, const ZvkVertex *v) {
+    float u = fmaxf(v[0].u, fmaxf(v[1].u, v[2].u)) - fminf(v[0].u, fminf(v[1].u, v[2].u));
+    float t = fmaxf(v[0].v, fmaxf(v[1].v, v[2].v)) - fminf(v[0].v, fminf(v[1].v, v[2].v));
+    int w = (int)(u * image->width + 0.5f), h = (int)(t * image->height + 0.5f);
+#ifdef ZUMA_REVENGE
+    if (!((w == 109 && h == 94) || (w == 110 && h == 97))) return;
+#else
+    if (w != 108 || h != 108) return;
+#endif
+    for (int i = 0; i < 3; ++i) {
+        const ZvkVertex *a = &v[i], *b = &v[(i+1)%3];
+        if (fabsf(a->u-b->u) < u || fabsf(a->v-b->v) < t) continue;
+        drawing_frog = (Frog){ true, (a->x+b->x)/2, (a->y+b->y)/2 };
+        break;
+    }
+}
+
 void zvk_draw(const ZvkState *state, const ZvkVertex *vertices, uint32_t count) {
     VkDeviceSize size = (VkDeviceSize)count * sizeof(ZvkVertex);
     if (!count || size > VERTEX_BYTES) return;
@@ -550,6 +575,11 @@ void zvk_draw(const ZvkState *state, const ZvkVertex *vertices, uint32_t count) 
     initialize();
     if (g_vertices.used + size > g_vertices.size) flush(VK_NULL_HANDLE, VK_NULL_HANDLE);
     ZvkTexture *texture = state->texture && state->texture->initialized ? state->texture : g_white;
+    if (texture != g_white && count >= 3 && !drawing_frog.visible) {
+        uint32_t end = state->topology == ZVK_TRIANGLES ? count : 3;
+        for (uint32_t i = 0; i+2 < end && !drawing_frog.visible; i += 3)
+            track_frog(&texture->image, vertices+i);
+    }
     VkPipeline pipeline = pipeline_for(state);
     begin_pass();
     VkDeviceSize offset = g_vertices.used;
@@ -717,12 +747,26 @@ static bool swapchain_create(void) {
     return true;
 }
 
-// The picture is stretched to fill the whole display.
-static void letterbox(void) {
-    g_view.x = 0;
-    g_view.y = 0;
-    g_view.w = (int32_t)g_extent.width;
-    g_view.h = (int32_t)g_extent.height;
+void zvk_set_original_aspect(bool enabled) {
+    pthread_mutex_lock(&g_view_lock);
+    original_aspect = enabled;
+    pthread_mutex_unlock(&g_view_lock);
+}
+
+static View letterbox(void) {
+    View v = { 0, 0, g_extent.width, g_extent.height, g_width, g_height };
+    pthread_mutex_lock(&g_view_lock);
+    if (original_aspect) {
+        if (v.w * 3 > v.h * 4) v.w = v.h * 4 / 3;
+        else v.h = v.w * 3 / 4;
+        v.x = (g_extent.width - v.w) / 2;
+        v.y = (g_extent.height - v.h) / 2;
+    }
+    g_view = v;
+    displayed_frog = drawing_frog;
+    drawing_frog = (Frog){0};
+    pthread_mutex_unlock(&g_view_lock);
+    return v;
 }
 
 void zvk_set_window(ANativeWindow *window) {
@@ -781,14 +825,19 @@ void zvk_present(void) {
         return;
     }
     begin();
-    letterbox();
+    View view = letterbox();
     VkImage image = g_swap_images[index];
     barrier(g_target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     barrier(image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    // The fullscreen blit covers every swapchain pixel.
+    if (view.w != g_extent.width || view.h != g_extent.height) {
+        VkClearColorValue black = { { 0, 0, 0, 1 } };
+        VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdClearColorImage(g_cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        barrier(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    }
     blit(g_target.image, g_target.width, g_target.height, image,
-         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, g_view.x, g_view.y, g_view.w, g_view.h);
+         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, view.x, view.y, view.w, view.h);
     barrier(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     barrier(g_target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -806,8 +855,21 @@ void zvk_present(void) {
 }
 
 void zvk_window_to_logical(float x, float y, int32_t *out_x, int32_t *out_y) {
-    int32_t gx = (int32_t)((x - (float)g_view.x) * (float)g_width / (float)g_view.w);
-    int32_t gy = (int32_t)((y - (float)g_view.y) * (float)g_height / (float)g_view.h);
-    *out_x = gx < 0 ? 0 : gx >= (int32_t)g_width ? (int32_t)g_width - 1 : gx;
-    *out_y = gy < 0 ? 0 : gy >= (int32_t)g_height ? (int32_t)g_height - 1 : gy;
+    pthread_mutex_lock(&g_view_lock);
+    View v = g_view;
+    pthread_mutex_unlock(&g_view_lock);
+    int32_t gx = (int32_t)((x - v.x) * v.width / v.w);
+    int32_t gy = (int32_t)((y - v.y) * v.height / v.h);
+    *out_x = gx < 0 ? 0 : gx >= (int32_t)v.width ? (int32_t)v.width - 1 : gx;
+    *out_y = gy < 0 ? 0 : gy >= (int32_t)v.height ? (int32_t)v.height - 1 : gy;
+}
+
+bool zvk_on_frog(float x, float y) {
+    pthread_mutex_lock(&g_view_lock);
+    View v = g_view;
+    Frog frog = displayed_frog;
+    pthread_mutex_unlock(&g_view_lock);
+    float dx = (x - v.x) * v.width / v.w - frog.x;
+    float dy = (y - v.y) * v.height / v.h - frog.y;
+    return frog.visible && dx*dx + dy*dy <= 40*40;
 }

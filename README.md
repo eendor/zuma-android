@@ -17,7 +17,9 @@ Requires Android 8.0 or later and Vulkan 1.0 support. Use the 64-bit APK unless 
 
 [Release notes](https://github.com/eendor/zuma-android/releases/latest) · [SHA-256 checksums](https://github.com/eendor/zuma-android/releases/latest/download/SHA256SUMS.txt)
 
-Touch to aim and release to shoot. A second finger swaps the ball. The on-screen keyboard handles player names.
+Touch to aim and release to shoot. The on-screen keyboard handles player names.
+
+In APK version 0.1.4, tap the frog to swap balls when 3D acceleration is enabled, or tap with two fingers. Touch with three fingers to switch between fullscreen stretch and the original 4:3 proportions. Each game remembers the setting. Deluxe uses a 640×480 playfield and Revenge uses 800×600, scaled to fit the screen.
 
 ## Current status
 
