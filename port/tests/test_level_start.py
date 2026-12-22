@@ -12,7 +12,7 @@ SOURCE = r'''
 #include "revenge_stall.c"
 #include <assert.h>
 #include <stdlib.h>
-enum { BOARD=0x10000, LEVEL=0x20000, APP=0x30000, TRACK=0x40000, GATE=0x9E8252 };
+enum { BOARD=0x10000, LEVEL=0x20000, APP=0x30000, TRACK=0x40000, CURVE=0x41000, GATE=0x9E8252 };
 static Cpu cpu;
 static void fresh(void) {
     // A different level number makes the guard start over.
@@ -23,6 +23,8 @@ static void fresh(void) {
     recomp_write32(BOARD+0x6a8, 1); recomp_write32(BOARD+0xec4, ++number);
     recomp_write32(LEVEL+0x360, 1); recomp_write32(LEVEL+0x16c, TRACK);
     recomp_write32(LEVEL+0x3f8, 2); recomp_write32(LEVEL+0x3fc, 1);
+    recomp_write32(BOARD+0x104, 72190); recomp_write32(BOARD+0x108, 74690);
+    recomp_write32(TRACK+0x14, CURVE); recomp_write32(CURVE+0x3c, 2500);
     recomp_write8(BOARD+0x156, 1); recomp_write8(TRACK+0x1a3, 1);
     remove("state.txt");
 }
@@ -41,6 +43,19 @@ int main(void) {
     // Still closed later: opened the way the game does it.
     run(599); assert(!recomp_read8(GATE));
     run(1); assert(recomp_read8(GATE) == 1 && !recomp_read8(TRACK+0x1a3));
+    assert(recomp_read32(BOARD+0x108) == 74690);
+    // Stuck because a save marked the track finished, with the gate open.
+    fresh(); recomp_write8(BOARD+0x156, 0); recomp_write8(GATE, 1); recomp_write8(TRACK+0x1bd, 1);
+    run(599); assert(recomp_read8(TRACK+0x1bd));
+    run(1); assert(!recomp_read8(TRACK+0x1bd) && recomp_read32(BOARD+0x108) == 74690 && saved());
+    // Stuck because the save's target is already met: gets a new level's target.
+    fresh(); recomp_write8(BOARD+0x156, 0); recomp_write8(GATE, 1);
+    recomp_write32(BOARD+0x108, 70000); recomp_write8(TRACK+0x1bd, 1);
+    run(600); assert(!recomp_read8(TRACK+0x1bd) && recomp_read32(BOARD+0x108) == 72190+2500);
+    // A finished level is left to end by itself once balls have been seen.
+    fresh(); recomp_write32(TRACK+0x64, 3); run(1); recomp_write32(TRACK+0x64, 0);
+    recomp_write8(TRACK+0x1bd, 1); recomp_write32(BOARD+0x108, 72000); run(5000);
+    assert(recomp_read8(TRACK+0x1bd) && recomp_read32(BOARD+0x108) == 72000);
     // A level that started normally is never touched again, even when empty.
     fresh(); recomp_write32(TRACK+0x64, 20); run(5); recomp_write32(TRACK+0x64, 0);
     run(5000); assert(held() && !saved());

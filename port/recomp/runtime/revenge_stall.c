@@ -3,7 +3,9 @@
 // state. Called at the start of every board update.
 //
 // The game releases the balls once the path sparkles are gone and the board's
-// hold flag is clear. A few scenes set that flag on purpose and always show a
+// hold flag is clear, and stops for good once a track is marked finished or the
+// score reaches the Zuma target. A restored save can carry any of these into a
+// level that has not released a ball yet. A few scenes set the hold flag on purpose and always show a
 // hint or dialog, or belong to a boss or torch level; those are left alone.
 #include "recomp_runtime.h"
 #include <stdarg.h>
@@ -51,9 +53,36 @@ static uint32_t balls_on_tracks(uint32_t level) {
     return balls;
 }
 
+static bool finished_early(uint32_t board, uint32_t level) {
+    if ((int32_t)recomp_read32(board + 0x104) >= (int32_t)recomp_read32(board + 0x108))
+        return true;
+    for (uint32_t i = 0, n = track_count(level); i < n; ++i) {
+        uint32_t track = recomp_read32(level + 0x16c + i * 4);
+        if (track && recomp_read8(track + 0x1bd)) return true;
+    }
+    return false;
+}
+
+// Lets every track release balls again, with the target a new level would get:
+// the current score plus the largest number of points any track asks for.
+static void restart_tracks(uint32_t board, uint32_t level) {
+    int32_t points = 0;
+    for (uint32_t i = 0, n = track_count(level); i < n; ++i) {
+        uint32_t track = recomp_read32(level + 0x16c + i * 4);
+        if (!track) continue;
+        recomp_write8(track + 0x1bd, 0);
+        uint32_t settings = recomp_read32(track + 0x14);
+        int32_t wanted = settings ? (int32_t)recomp_read32(settings + 0x3c) : 0;
+        if (wanted > points) points = wanted;
+    }
+    int32_t score = (int32_t)recomp_read32(board + 0x104);
+    if (points > 0 && score >= (int32_t)recomp_read32(board + 0x108))
+        recomp_write32(board + 0x108, (uint32_t)(score + points));
+}
+
 static void describe(const char *event, uint32_t board, uint32_t level,
                      uint32_t updates, uint32_t waited) {
-    static const uint16_t words[] = {0x28, 0x148, 0x14c, 0x15c, 0x160, 0x694, 0x6a8,
+    static const uint16_t words[] = {0x28, 0x104, 0x108, 0x148, 0x14c, 0x15c, 0x160, 0x694, 0x6a8,
                                      0x800, 0x940, 0xa8, 0xac, 0xec4, 0xee8, 0xf70};
     static const uint16_t bytes[] = {0xcc, 0x155, 0x156, 0x157, 0x164, 0x165, 0xc28, 0xc31,
                                      0xc84, 0xf1d, 0xf1e, 0x1064, 0x1071, 0x1073};
@@ -95,7 +124,7 @@ static void save_report(void) {
     for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); ++i) {
         FILE *file = fopen(paths[i], "w");
         if (!file) continue;
-        fprintf(file, "Zuma's Revenge level state, app 0.1.5\n%s", report);
+        fprintf(file, "Zuma's Revenge level state, app 0.1.6\n%s", report);
         fclose(file);
     }
 }
@@ -141,9 +170,11 @@ void revenge_check_stall(Cpu *cpu) {
     ++updates;
     if (should_start(board, level)) {
         ++waited;
-        if (waited == CLEAR_HOLD && recomp_read8(board + 0x156)) {
-            describe("clearing the hold flag", board, level, updates, waited);
+        if (waited == CLEAR_HOLD &&
+            (recomp_read8(board + 0x156) || finished_early(board, level))) {
+            describe("restarting the level's tracks", board, level, updates, waited);
             recomp_write8(board + 0x156, 0);
+            restart_tracks(board, level);
             save_report();
         } else if (waited == OPEN_GATE && !gate) {
             // The same steps the game takes when it opens the gate itself.
