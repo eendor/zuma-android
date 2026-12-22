@@ -1,0 +1,84 @@
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+RUNTIME = Path(__file__).resolve().parents[1] / 'recomp' / 'runtime'
+
+SOURCE = r'''
+#define ZUMA_REVENGE 1
+#define REVENGE_REPORT_PATHS "state.txt"
+#include "revenge_stall.c"
+#include <assert.h>
+#include <stdlib.h>
+enum { BOARD=0x10000, LEVEL=0x20000, APP=0x30000, TRACK=0x40000, GATE=0x9E8252 };
+static Cpu cpu;
+static void fresh(void) {
+    // A different level number makes the guard start over.
+    static uint32_t number;
+    memset(recomp_mem_base + 0x10000, 0, 0x40000);
+    recomp_write8(GATE, 0);
+    recomp_write32(BOARD+0x9c, LEVEL); recomp_write32(BOARD+0x8c, APP);
+    recomp_write32(BOARD+0x6a8, 1); recomp_write32(BOARD+0xec4, ++number);
+    recomp_write32(LEVEL+0x360, 1); recomp_write32(LEVEL+0x16c, TRACK);
+    recomp_write32(LEVEL+0x3f8, 2); recomp_write32(LEVEL+0x3fc, 1);
+    recomp_write8(BOARD+0x156, 1); recomp_write8(TRACK+0x1a3, 1);
+    remove("state.txt");
+}
+static void run(int updates) {
+    while (updates--) { cpu.ecx = BOARD; revenge_check_stall(&cpu); assert(cpu.ecx == BOARD); }
+}
+static bool held(void) { return recomp_read8(BOARD+0x156) && !recomp_read8(GATE); }
+static bool saved(void) { FILE *f = fopen("state.txt", "r"); if (f) fclose(f); return f; }
+#define LEFT_ALONE(change) do { fresh(); change; run(1900); assert(held()); } while (0)
+int main(void) {
+    recomp_mem_base = calloc(1, 0xA00000);
+    assert(recomp_mem_base);
+    // Stuck behind the hold flag: cleared once, and the game opens the gate.
+    fresh(); run(599); assert(held() && !saved());
+    run(1); assert(!recomp_read8(BOARD+0x156) && !recomp_read8(GATE) && saved());
+    // Still closed later: opened the way the game does it.
+    run(599); assert(!recomp_read8(GATE));
+    run(1); assert(recomp_read8(GATE) == 1 && !recomp_read8(TRACK+0x1a3));
+    // A level that started normally is never touched again, even when empty.
+    fresh(); recomp_write32(TRACK+0x64, 20); run(5); recomp_write32(TRACK+0x64, 0);
+    run(5000); assert(held() && !saved());
+    // Scenes that hold the balls on purpose.
+    LEFT_ALONE(recomp_write32(BOARD+0xac, 4));      // hint
+    LEFT_ALONE(recomp_write32(BOARD+0x694, 0x50000)); // dialog
+    LEFT_ALONE(recomp_write32(LEVEL+0x1b0, 0x50000)); // boss
+    LEFT_ALONE(recomp_write32(LEVEL+0xa4, 0x20));   // torches
+    LEFT_ALONE(recomp_write32(LEVEL+0x3fc, 6));     // frog lesson
+    LEFT_ALONE(recomp_write32(BOARD+0xee8, 1));     // paused
+    LEFT_ALONE(recomp_write8(BOARD+0x1071, 1));     // map open
+    LEFT_ALONE(recomp_write8(BOARD+0x1064, 1));     // challenge
+    LEFT_ALONE(recomp_write32(BOARD+0x6a8, 2));     // not playing
+    LEFT_ALONE(recomp_write32(APP+0x904, 0x48000)); // main-menu map
+    // An unexplained stall is still recorded, without being changed.
+    fresh(); recomp_write32(BOARD+0x148, 1); run(1999); assert(!saved());
+    run(1); assert(held() && saved());
+    // Many tracks or a long report must not overrun the buffer.
+    fresh(); recomp_write32(LEVEL+0x360, 0xffffffff); run(2000);
+    // No level or board.
+    recomp_write32(BOARD+0x9c, 0); run(1); cpu.ecx = 0; revenge_check_stall(&cpu);
+    return 0;
+}'''
+
+
+@unittest.skipUnless(shutil.which('gcc'), 'native C compiler unavailable')
+class LevelStartTests(unittest.TestCase):
+    def test_stuck_level_starts_and_deliberate_holds_stay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            for name in ('recomp_functions.h', 'recomp_imports.h'):
+                (tmp / name).write_text('')
+            (tmp / 'test.c').write_text(SOURCE)
+            subprocess.run([shutil.which('gcc'), '-std=gnu11', '-O2', '-Wall', '-I', str(tmp), '-I', str(RUNTIME),
+                            str(tmp / 'test.c'), str(RUNTIME / 'x86_flags.c'),
+                            '-o', str(tmp / 'test.exe')], check=True)
+            subprocess.run([str(tmp / 'test.exe')], check=True, cwd=tmp)
+
+
+if __name__ == '__main__':
+    unittest.main()

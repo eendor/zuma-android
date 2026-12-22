@@ -447,6 +447,8 @@ class Recompiler(Emitter):
                 body.append('  if (revenge_decode_png(cpu)) return;')
             if self.revenge and addr == ea == 0x8D6250:
                 body.append('  if (revenge_ftol(cpu)) return;')
+            if self.revenge and addr == ea == 0x420190:
+                body.append('  revenge_check_stall(cpu);')
             if self.deluxe and ea == 0x512150 and addr in ZUMA_SAVE_HOOKS:
                 body.append(f"  {ZUMA_SAVE_HOOKS[addr]};")
             if self.deluxe and (ea, addr) in ZUMA_QUIT_HOOKS:
@@ -610,6 +612,8 @@ def main():
                 headers += '#include "game_native.h"\n'
             if rc.mobile_game and "recomp_boot_" in body:
                 headers += '#include "recomp_profile.h"\n'
+            if rc.revenge and "revenge_check_stall(" in body:
+                headers += 'void revenge_check_stall(Cpu *cpu);\n'
             text = headers + "\n" + body
             # Leave identical shards alone so the ARM build only recompiles
             # functions affected by a change to the lifter.
