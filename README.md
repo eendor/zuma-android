@@ -23,7 +23,7 @@ Since APK version 0.1.4, you can tap the frog to swap balls when 3D acceleration
 
 ## Current status
 
-Version 0.1.6 (December 22, 2026) improves how Zuma's Revenge recovers adventure levels that open without any balls, reported on Stage 11 ([#4](https://github.com/eendor/zuma-android/issues/4)). It now also covers bad values carried over from a save. The original cause has not been confirmed and the fix has not been tested on a phone. If a level still has no balls after about 30 seconds, the game saves a small diagnostic file, `ZumasRevenge-state.txt`, in the phone's Download folder when Android allows it. Attach it to the issue. Zuma Deluxe has no gameplay changes in this version.
+Version 0.1.7 (December 23, 2026) fixes a stall in Zuma's Revenge that can leave a level without moving balls after **Continue**, as reported on Stage 11 ([#5](https://github.com/eendor/zuma-android/issues/5)). A saved game can keep the balls on hold without the hint that would release them. The game now releases them after about three seconds. The faulty state was found in the game's code and matches the reporter's video, but the fix has not been tested on a phone. If balls still don't move, the game saves `ZumasRevenge-state.txt` in the phone's Download folder when Android allows it; attach it to the issue. Zuma Deluxe has no gameplay changes in this version.
 
 The 32-bit (armeabi-v7a) builds added December 16, 2026 pack the game's memory into a smaller block that fits a 32-bit app, sized to the memory the phone has free. They boot, render and play music in a 32-bit ARM Android emulator but have not yet been tested on a physical 32-bit phone. Reports from 32-bit phones are welcome.
 

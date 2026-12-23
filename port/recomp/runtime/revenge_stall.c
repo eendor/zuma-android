@@ -1,12 +1,15 @@
 #ifdef ZUMA_REVENGE
-// Recovers a normal level whose balls never start (issue #4) and records its
-// state. Called at the start of every board update.
+// Recovers a normal level whose balls never start (issues #4 and #5) and records
+// its state. Called at the start of every board update.
 //
-// The game releases the balls once the path sparkles are gone and the board's
-// hold flag is clear, and stops for good once a track is marked finished or the
-// score reaches the Zuma target. A restored save can carry any of these into a
-// level that has not released a ball yet. A few scenes set the hold flag on purpose and always show a
-// hint or dialog, or belong to a boss or torch level; those are left alone.
+// While the board's hold flag (0x156) is set, every ball's speed is forced to
+// zero. Closing a hint clears it, but the game saves the flag without the hint,
+// so a continued level can be held with nothing on screen to close. A ball or
+// more may already be waiting out of sight at the start of the track, so ball
+// movement, not the number of balls, tells whether a level has started.
+//
+// Some scenes set the flag on purpose: they show a hint or dialog, or belong to a
+// boss or torch level. Those are left alone.
 #include "recomp_runtime.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -18,7 +21,7 @@
 
 #define SPAWN_GATE 0x9E8252u
 #define MAX_TRACKS 16u
-enum { CLEAR_HOLD = 600, OPEN_GATE = 1200, REPORT = 2000 };
+enum { CLEAR_HOLD = 300, OPEN_GATE = 1200, REPORT = 2000 };
 
 #ifndef REVENGE_REPORT_PATHS
 #define REVENGE_REPORT_PATHS \
@@ -53,6 +56,29 @@ static uint32_t balls_on_tracks(uint32_t level) {
     return balls;
 }
 
+// The position of the last ball in line, which pushes the others along.
+static uint32_t rear_ball(uint32_t track) {
+    uint32_t head = recomp_read32(track + 0x60), node = head ? recomp_read32(head) : 0;
+    return node && node != head ? recomp_read32(node + 8) : 0;
+}
+
+// Whether any track's balls have moved since the last update.
+static bool balls_moved(uint32_t level, bool first) {
+    static uint32_t last_ball[MAX_TRACKS], last_position[MAX_TRACKS];
+    bool moved = false;
+    for (uint32_t i = 0, n = track_count(level); i < n; ++i) {
+        uint32_t track = recomp_read32(level + 0x16c + i * 4);
+        uint32_t ball = track && recomp_read32(track + 0x64) ? rear_ball(track) : 0;
+        uint32_t position = ball ? recomp_read32(ball + 0x1c) : 0;
+        bool number = (position & 0x7f800000u) != 0x7f800000u;
+        if (!first && ball && ball == last_ball[i] && position != last_position[i] && number)
+            moved = true;
+        last_ball[i] = ball;
+        last_position[i] = position;
+    }
+    return moved;
+}
+
 static bool finished_early(uint32_t board, uint32_t level) {
     if ((int32_t)recomp_read32(board + 0x104) >= (int32_t)recomp_read32(board + 0x108))
         return true;
@@ -83,13 +109,14 @@ static void restart_tracks(uint32_t board, uint32_t level) {
 static void describe(const char *event, uint32_t board, uint32_t level,
                      uint32_t updates, uint32_t waited) {
     static const uint16_t words[] = {0x28, 0x104, 0x108, 0x148, 0x14c, 0x15c, 0x160, 0x694, 0x6a8,
-                                     0x800, 0x940, 0xa8, 0xac, 0xec4, 0xee8, 0xf70};
+                                     0x800, 0x940, 0x61c, 0xa8, 0xac, 0xec4, 0xee8, 0xf70};
     static const uint16_t bytes[] = {0xcc, 0x155, 0x156, 0x157, 0x164, 0x165, 0xc28, 0xc31,
-                                     0xc84, 0xf1d, 0xf1e, 0x1064, 0x1071, 0x1073};
+                                     0xc84, 0xf1d, 0xf1e, 0x1064, 0x106f, 0x1071, 0x1073};
     static const uint16_t level_words[] = {0xa0, 0xa4, 0x1b0, 0x1b4, 0x324, 0x360, 0x364,
                                            0x3c0, 0x3d4, 0x3ec, 0x3f8, 0x3fc};
-    static const uint16_t track_words[] = {0x34, 0x38, 0x64, 0x70, 0x174, 0x194, 0x198};
-    static const uint16_t track_bytes[] = {0x1a2, 0x1a3, 0x1a4, 0x1bd, 0x1bf, 0x1c0};
+    static const uint16_t track_words[] = {0x34, 0x38, 0x64, 0x70, 0x174, 0x17c, 0x184, 0x188, 0x190,
+                                           0x194, 0x198, 0x1b8};
+    static const uint16_t track_bytes[] = {0x1a0, 0x1a2, 0x1a3, 0x1a4, 0x1bd, 0x1bf, 0x1c0};
     uint32_t app = recomp_read32(board + 0x8c);
     note("%s: updates=%u waited=%u gate=%u\n board", event, updates, waited,
          recomp_read8(SPAWN_GATE));
@@ -101,7 +128,8 @@ static void describe(const char *event, uint32_t board, uint32_t level,
         note("\n app 878=%u 894=%x 900=%x 904=%x 9fc39c=%u", recomp_read8(app + 0x878),
              recomp_read32(app + 0x894), recomp_read32(app + 0x900),
              recomp_read32(app + 0x904), recomp_read8(0x9FC39Cu));
-    note("\n level 358=%u", recomp_read8(level + 0x358));
+    note("\n level 51=%u 34c=%u 34d=%u 358=%u", recomp_read8(level + 0x51),
+         recomp_read8(level + 0x34c), recomp_read8(level + 0x34d), recomp_read8(level + 0x358));
     for (size_t i = 0; i < sizeof(level_words) / sizeof(*level_words); ++i)
         note(" %x=%x", level_words[i], recomp_read32(level + level_words[i]));
     for (uint32_t t = 0, n = track_count(level); t < n; ++t) {
@@ -112,6 +140,8 @@ static void describe(const char *event, uint32_t board, uint32_t level,
             note(" %x=%x", track_words[i], recomp_read32(track + track_words[i]));
         for (size_t i = 0; i < sizeof(track_bytes) / sizeof(*track_bytes); ++i)
             note(" %x=%u", track_bytes[i], recomp_read8(track + track_bytes[i]));
+        uint32_t ball = rear_ball(track);
+        if (ball) note(" rear=%x", recomp_read32(ball + 0x1c));
     }
     note("\n");
 }
@@ -124,7 +154,7 @@ static void save_report(void) {
     for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); ++i) {
         FILE *file = fopen(paths[i], "w");
         if (!file) continue;
-        fprintf(file, "Zuma's Revenge level state, app 0.1.6\n%s", report);
+        fprintf(file, "Zuma's Revenge level state, app 0.1.7\n%s", report);
         fclose(file);
     }
 }
@@ -149,37 +179,48 @@ static bool should_start(uint32_t board, uint32_t level) {
 }
 
 void revenge_check_stall(Cpu *cpu) {
-    static uint32_t last_level, last_number, updates, waited;
+    static uint32_t last_level, last_number, last_count, updates, waited, held;
     static bool started, reported, gate_was_open;
     uint32_t board = cpu->ecx, level = board ? recomp_read32(board + 0x9c) : 0;
     if (!level) { last_level = 0; return; }
-    uint32_t number = recomp_read32(board + 0xec4);
+    uint32_t number = recomp_read32(board + 0xec4), count = recomp_read32(board + 0x28);
     bool gate = recomp_read8(SPAWN_GATE) != 0;
-    if (level != last_level || number != last_number || (gate_was_open && !gate)) {
+    // A board's update count only goes back when a new board has been opened.
+    bool opened = level != last_level || number != last_number || count < last_count ||
+                  (gate_was_open && !gate);
+    if (opened) {
         last_level = level;
         last_number = number;
-        updates = waited = 0;
+        updates = waited = held = 0;
         started = reported = false;
         report_used = 0;
         report[0] = 0;
         describe("level opened", board, level, updates, waited);
     }
+    last_count = count;
     gate_was_open = gate;
-    if (started) return;
-    if (balls_on_tracks(level)) { started = true; return; }
+    if (balls_moved(level, opened)) started = true;
+    bool playing = should_start(board, level);
     ++updates;
-    if (should_start(board, level)) {
+
+    // Nothing is on screen to clear the hold, so no level can carry on with it.
+    held = playing && recomp_read8(board + 0x156) ? held + 1 : 0;
+    if (held == CLEAR_HOLD) {
+        describe("releasing the balls", board, level, updates, waited);
+        recomp_write8(board + 0x156, 0);
+        held = 0;
+        save_report();
+    }
+    if (started) return;
+    if (playing) {
         ++waited;
-        if (waited == CLEAR_HOLD &&
-            (recomp_read8(board + 0x156) || finished_early(board, level))) {
+        if (waited == CLEAR_HOLD && !balls_on_tracks(level) && finished_early(board, level)) {
             describe("restarting the level's tracks", board, level, updates, waited);
-            recomp_write8(board + 0x156, 0);
             restart_tracks(board, level);
             save_report();
-        } else if (waited == OPEN_GATE && !gate) {
+        } else if (waited == OPEN_GATE) {
             // The same steps the game takes when it opens the gate itself.
             describe("opening the spawn gate", board, level, updates, waited);
-            recomp_write8(board + 0x156, 0);
             recomp_write8(SPAWN_GATE, 1);
             gate_was_open = true;
             for (uint32_t i = 0, n = track_count(level); i < n; ++i) {
@@ -191,7 +232,7 @@ void revenge_check_stall(Cpu *cpu) {
     }
     if (updates >= REPORT && !reported && !recomp_read32(level + 0x1b0)) {
         reported = true;
-        describe("still no balls", board, level, updates, waited);
+        describe("balls still not moving", board, level, updates, waited);
         save_report();
     }
 }
