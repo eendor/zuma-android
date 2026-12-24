@@ -360,7 +360,11 @@ static int on_keyboard(int fd, int events, void *data) {
 #define WM_RBUTTONDOWN 0x0204u
 #define WM_RBUTTONUP   0x0205u
 
+static float aim_x, aim_y;   // the last point sent to the game, which it aims at
+static bool aimed;
+
 static void mouse(uint32_t message, float x, float y, uint32_t buttons) {
+    aim_x = x; aim_y = y; aimed = true;
     int32_t gx, gy;
     zvk_window_to_logical(x, y, &gx, &gy);
     win32_set_cursor_pos(gx, gy);
@@ -436,12 +440,13 @@ static int32_t on_input(struct android_app *app, AInputEvent *event) {
         case AMOTION_EVENT_ACTION_DOWN:
             handled = multi = false;
             frog = zvk_on_frog(x, y);
-            mouse(WM_MOUSEMOVE, x, y, 0);
+            // A tap on the frog swaps balls and must not turn it.
+            if (!frog) mouse(WM_MOUSEMOVE, x, y, 0);
             break;
         case AMOTION_EVENT_ACTION_MOVE:
             if (!handled && !multi) {
                 if (frog && !zvk_on_frog(x, y)) frog = false;
-                mouse(WM_MOUSEMOVE, x, y, 0);
+                if (!frog) mouse(WM_MOUSEMOVE, x, y, 0);
             }
             break;
         case AMOTION_EVENT_ACTION_POINTER_DOWN:
@@ -459,8 +464,12 @@ static int32_t on_input(struct android_app *app, AInputEvent *event) {
             if (handled) break;
             handled = true;
             if (multi || (frog && zvk_on_frog(x, y))) {
+                float old_x = aim_x, old_y = aim_y;
+                bool restore = frog && aimed;
                 mouse(WM_RBUTTONDOWN, x, y, 2);
                 mouse(WM_RBUTTONUP, x, y, 0);
+                // The game aims at every click, so aim back where it was.
+                if (restore) mouse(WM_MOUSEMOVE, old_x, old_y, 0);
             } else {
                 mouse(WM_LBUTTONDOWN, x, y, 1);
                 mouse(WM_LBUTTONUP, x, y, 0);

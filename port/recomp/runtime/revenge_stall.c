@@ -154,7 +154,7 @@ static void save_report(void) {
     for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); ++i) {
         FILE *file = fopen(paths[i], "w");
         if (!file) continue;
-        fprintf(file, "Zuma's Revenge level state, app 0.1.7\n%s", report);
+        fprintf(file, "Zuma's Revenge level state, app 0.1.8\n%s", report);
         fclose(file);
     }
 }
